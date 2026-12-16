@@ -623,7 +623,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v38.20261216.1505';
+    var BUILD = 'v39.20261216.1508';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4330,41 +4330,49 @@ function clearLettering(bitmap, mask, tb, st) {
   const total = bw * bh;
   const tolerance = 0.004;
 
-  let left = 0;
-  for (let p = 0; p < total; p += 1) if (dark(p) && !covered(p)) left += 1;
-  if (left / total <= tolerance) return true;
-
-  // one more pass, on the surviving lettering only, and only where the fill is
-  // all around it: that keeps a stroke inside the balloon and never paints art
+  // A dark pixel only counts as surviving lettering when the fill is all around
+  // it: that is a stroke inside the balloon. The balloon's own outline and the
+  // art that reaches into the box are dark too, and counting those refused
+  // almost half the balloons on the first try.
   const ring = [[-3, 0], [3, 0], [0, -3], [0, 3], [-3, -3], [3, -3], [-3, 3], [3, 3]];
-  let painted = 0;
-  for (let y = 0; y < bh; y += 1) {
-    for (let x = 0; x < bw; x += 1) {
-      const p = y * bw + x;
-      if (!dark(p) || covered(p)) continue;
-      let around = 0;
-      for (const [dx, dy] of ring) {
-        const nx = x + dx;
-        const ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
-        if (covered(ny * bw + nx)) around += 1;
-      }
-      if (around < 5) continue;
-      fd[p * 4] = paper[0];
-      fd[p * 4 + 1] = paper[1];
-      fd[p * 4 + 2] = paper[2];
-      fd[p * 4 + 3] = 255;
-      painted += 1;
+  const inPaper = (x, y) => {
+    let around = 0;
+    for (const [dx, dy] of ring) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+      if (covered(ny * bw + nx)) around += 1;
     }
-  }
-  if (!painted) return false;
-  mctx.putImageData(fill, x0, y0);
-  if (st) st.erasedSecond = (st.erasedSecond || 0) + painted;
+    return around >= 5;
+  };
+  const survivors = () => {
+    const list = [];
+    for (let y = 0; y < bh; y += 1) {
+      for (let x = 0; x < bw; x += 1) {
+        const p = y * bw + x;
+        if (!dark(p) || covered(p)) continue;
+        if (!inPaper(x, y)) continue;
+        list.push(p);
+      }
+    }
+    return list;
+  };
 
-  const after = mctx.getImageData(x0, y0, bw, bh).data;
-  let still = 0;
-  for (let p = 0; p < total; p += 1) if (dark(p) && after[p * 4 + 3] <= 250) still += 1;
-  return still / total <= tolerance;
+  let leaks = survivors();
+  if (leaks.length / total <= tolerance) return true;
+
+  // one more pass over exactly those pixels, then the same test again
+  for (const p of leaks) {
+    fd[p * 4] = paper[0];
+    fd[p * 4 + 1] = paper[1];
+    fd[p * 4 + 2] = paper[2];
+    fd[p * 4 + 3] = 255;
+  }
+  mctx.putImageData(fill, x0, y0);
+  if (st) st.erasedSecond = (st.erasedSecond || 0) + leaks.length;
+
+  leaks = survivors();
+  return leaks.length / total <= tolerance;
 }
 
 function paintOverlay(page, canvas, bitmap) {
