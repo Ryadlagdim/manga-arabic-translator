@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v44.20261216.1523';
+    var BUILD = 'v45.20261216.1635';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -740,7 +740,7 @@ button.secondary.wide{width:100%; margin-top:8px}
       <label for="optTarget">Output language</label>
       <select id="optTarget">
         <option value="ar" selected>Arabic</option>
-        <option value="fr" disabled>French (bientôt)</option>
+        <option value="fr" disabled>French (soon)</option>
       </select>
       <small>Arabic is drawn right to left in an Arabic font. French keeps the same bubble, laid out left to right.</small>
     </div>
@@ -1666,7 +1666,46 @@ function markDetectorDown() {
   sessionPromise = null;
 }
 
-async function getDetector({ onStatus } = {}) {
+/* The detector model, kept in this browser so it is downloaded once. On mobile
+ * data the 11 MB download was the whole reason the balloon finder failed. */
+const MODEL_STORE = 'manga-ar-model';
+function modelStore() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(MODEL_STORE, 1);
+    req.onupgradeneeded = () => { try { req.result.createObjectStore('bytes'); } catch { /* already there */ } };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function modelFromStore() {
+  try {
+    const db = await modelStore();
+    const buffer = await new Promise((resolve, reject) => {
+      const tx = db.transaction('bytes', 'readonly');
+      const get = tx.objectStore('bytes').get(MODEL_SHA256);
+      get.onsuccess = () => resolve(get.result || null);
+      get.onerror = () => reject(get.error);
+    });
+    db.close();
+    if (!buffer || buffer.byteLength !== MODEL_BYTES) return null;
+    if ((await sha256Hex(buffer)) !== MODEL_SHA256) return null;
+    return buffer;
+  } catch { return null; }
+}
+async function modelToStore(buffer) {
+  try {
+    const db = await modelStore();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('bytes', 'readwrite');
+      tx.objectStore('bytes').put(buffer, MODEL_SHA256);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch { /* a browser without storage still works, it just downloads again */ }
+}
+
+async function getDetector({ onStatus, quiet } = {}) {
   if (sessionPromise) return sessionPromise;
   const loadOnce = async () => {
     onStatus?.('Loading detector');
@@ -1680,18 +1719,24 @@ async function getDetector({ onStatus } = {}) {
 
     // a slow or blocked download must not leave pages waiting forever: the
     // caller falls back to the component hunt when this throws
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 45000);
-    let res;
-    try {
-      res = await fetch(MODEL_URL, { cache: 'force-cache', signal: abort.signal });
-    } finally {
-      clearTimeout(timer);
+    let buffer = await modelFromStore();
+    if (buffer) {
+      onStatus?.('Starting detector');
+    } else {
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), 45000);
+      let res;
+      try {
+        res = await fetch(MODEL_URL, { cache: 'force-cache', signal: abort.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res.ok) throw new Error(`detector model answered HTTP ${res.status}`);
+      buffer = await res.arrayBuffer();
+      if (buffer.byteLength !== MODEL_BYTES) throw new Error('detector model came back the wrong size');
+      if ((await sha256Hex(buffer)) !== MODEL_SHA256) throw new Error('detector model failed its integrity check');
+      await modelToStore(buffer);
     }
-    if (!res.ok) throw new Error(`detector model answered HTTP ${res.status}`);
-    const buffer = await res.arrayBuffer();
-    if (buffer.byteLength !== MODEL_BYTES) throw new Error('detector model came back the wrong size');
-    if ((await sha256Hex(buffer)) !== MODEL_SHA256) throw new Error('detector model failed its integrity check');
 
     onStatus?.('Starting detector');
     const session = await ort.InferenceSession.create(buffer, {
@@ -1724,7 +1769,7 @@ async function getDetector({ onStatus } = {}) {
     sessionPromise = null;
     detectorDown = true;
     if (!detectorError) detectorError = String((e && e.message) || e);
-    noteWeakReader();
+    if (!quiet) noteWeakReader();
     throw e;
   });
   return sessionPromise;
@@ -3300,6 +3345,17 @@ function saveSettings() {
 
 const dom = {};
 
+/* The finder starts loading while he is still choosing a chapter: the 11 MB
+ * load used to begin mid-page and fail there. A preload that fails is not a
+ * session failure - the first real page gets its own attempt. */
+function preloadDetector() {
+  if (detectorReady() || detectorUnavailable()) return;
+  getDetector({ quiet: true }).catch(() => {
+    detectorDown = false;
+    detectorError = '';
+  });
+}
+
 function init() {
   const ids = ['drop', 'fileInput', 'pickBtn', 'sampleBtn', 'settingsBtn', 'settings', 'toolbar', 'status',
     'startBtn', 'stopBtn', 'zipBtn', 'clearBtn', 'pages', 'optSource', 'optProvider', 'optKey', 'keyField',
@@ -3316,10 +3372,17 @@ function init() {
   wireEvents();
   updateToolbar();
   showResume();
+  preloadDetector();
 }
 
 function applySettingsToForm() {
   dom.optSource.value = S.settings.source;
+  // a language that is not on offer must not stay the stored choice: the option
+  // is disabled, so a saved 'fr' would keep translating to a language we have
+  // switched off
+  if (S.settings.target === 'fr' && dom.optTarget?.querySelector('option[value="fr"]')?.disabled) {
+    S.settings.target = 'ar';
+  }
   if (dom.optTarget) dom.optTarget.value = targetLang();
   dom.optProvider.value = S.settings.provider;
   dom.optKey.value = S.settings.key;
@@ -4051,7 +4114,7 @@ function eraseLetteringBox(mask, tb, st) {
   }
   if (!total || paper / total < 0.45) {
     if (st) st.eraseSkipped = (st.eraseSkipped || 0) + 1;
-    return;
+    return false;
   }
   const isPaper = (x, y) => x >= 0 && y >= 0 && x < w && y < h && d[(y * w + x) * 4 + 3] > 250;
   let painted = 0;
@@ -4075,6 +4138,7 @@ function eraseLetteringBox(mask, tb, st) {
   }
   if (painted) ctx.putImageData(img, 0, 0);
   if (st) st.erased = (st.erased || 0) + painted;
+  return painted > 0;
 }
 
 /**
@@ -4436,7 +4500,16 @@ function paintOverlay(page, canvas, bitmap) {
     // filled with the balloon's own paper, opaque, before anything is drawn.
     // A box that is mostly drawing is left alone - a translation is worth less
     // than an untouched drawing.
-    try { eraseLetteringBox(mask, b.bbox, st); } catch { /* the fill must never break a paint */ }
+    // A box with too little paper under the text cannot be cleared, so the
+    // English stays legible: drawing a translation there is the one outcome
+    // worse than English. This is what put a fragment of French inside the O of
+    // a hand-lettered splash, on top of the English still there.
+    let erased = false;
+    try { erased = eraseLetteringBox(mask, b.bbox, st) === true; } catch { erased = false; }
+    if (!erased) {
+      pg.english.push({ why: 'no paper under the text', text: String(b.srcText || '').slice(0, 60) });
+      continue;
+    }
     // and the fill has to be complete: English still legible around the Arabic
     // is worse than English, so a block that cannot be cleared is left alone
     try {
@@ -4537,7 +4610,14 @@ function paintOverlay(page, canvas, bitmap) {
     tc.globalCompositeOperation = 'destination-in';
     tc.drawImage(mask.canvas, Math.round(box.x), Math.round(box.y));
     tc.globalCompositeOperation = 'source-over';
-    if (inkCount(tc, fitBox) < 12) { st.noText += 1; continue; }
+    // The clip must not eat the type either: a word cut down to two letters is a
+    // fragment on the artwork, and the English under it is already gone.
+    const inkClipped = inkCount(tc, fitBox);
+    if (inkClipped < 12 || inkClipped < ink * 0.5) {
+      st.noText += 1;
+      pg.english.push({ why: 'the paper cut the type to a fragment', text: String(b.srcText || '').slice(0, 60) });
+      continue;
+    }
     ctx.drawImage(mask.canvas, Math.round(box.x), Math.round(box.y));
     ctx.drawImage(text, 0, 0);
     // Audit, for the report only: does any of the original lettering survive the
