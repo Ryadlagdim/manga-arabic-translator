@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v45.20261216.1635';
+    var BUILD = 'v46.20261216.1640';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4451,6 +4451,55 @@ function clearLettering(bitmap, mask, tb, st) {
   return leaks.length / total <= tolerance;
 }
 
+/**
+ * How much of the ink inside the block's own box the balloon's paper covers.
+ * The fill is the paper itself, so a box the paper barely covers cannot be
+ * cleared: the English stays, and a translation drawn there would be a fragment
+ * sitting on the drawing. Returns null when the box is too small to judge.
+ */
+function maskCoversInk(bitmap, mask, tb) {
+  if (!bitmap || !mask || !mask.canvas || !tb) return null;
+  const mctx = mask.canvas.getContext('2d', { willReadFrequently: true });
+  const w = mask.canvas.width;
+  const h = mask.canvas.height;
+  const md = mctx.getImageData(0, 0, w, h).data;
+  let pr = 255;
+  let pg = 255;
+  let pb = 255;
+  for (let q = 0; q < md.length; q += 4) {
+    if (md[q + 3] > 250) { pr = md[q]; pg = md[q + 1]; pb = md[q + 2]; break; }
+  }
+  const bx = Math.round(mask.box.x0);
+  const by = Math.round(mask.box.y0);
+  const x0 = Math.max(0, Math.floor(tb.x0) - 1 - bx);
+  const y0 = Math.max(0, Math.floor(tb.y0) - 1 - by);
+  const x1 = Math.min(w, Math.ceil(tb.x1) + 1 - bx);
+  const y1 = Math.min(h, Math.ceil(tb.y1) + 1 - by);
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw < 4 || ch < 4) return null;
+  const crop = document.createElement('canvas');
+  crop.width = cw;
+  crop.height = ch;
+  const cx = crop.getContext('2d', { willReadFrequently: true });
+  cx.drawImage(bitmap, x0 + bx, y0 + by, cw, ch, 0, 0, cw, ch);
+  const sd = cx.getImageData(0, 0, cw, ch).data;
+  const pl = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+  let ink = 0;
+  let covered = 0;
+  for (let y = 0; y < ch; y += 1) {
+    for (let x = 0; x < cw; x += 1) {
+      const i4 = (y * cw + x) * 4;
+      const l = 0.299 * sd[i4] + 0.587 * sd[i4 + 1] + 0.114 * sd[i4 + 2];
+      if (Math.abs(l - pl) <= 45) continue;
+      ink += 1;
+      if (md[((y + y0) * w + (x + x0)) * 4 + 3] > 250) covered += 1;
+    }
+  }
+  if (ink < 40) return null;
+  return covered / ink;
+}
+
 function paintOverlay(page, canvas, bitmap) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -4500,16 +4549,24 @@ function paintOverlay(page, canvas, bitmap) {
     // filled with the balloon's own paper, opaque, before anything is drawn.
     // A box that is mostly drawing is left alone - a translation is worth less
     // than an untouched drawing.
-    // A box with too little paper under the text cannot be cleared, so the
-    // English stays legible: drawing a translation there is the one outcome
-    // worse than English. This is what put a fragment of French inside the O of
-    // a hand-lettered splash, on top of the English still there.
-    let erased = false;
-    try { erased = eraseLetteringBox(mask, b.bbox, st) === true; } catch { erased = false; }
-    if (!erased) {
-      pg.english.push({ why: 'no paper under the text', text: String(b.srcText || '').slice(0, 60) });
-      continue;
-    }
+    // The fill IS the balloon's paper, so the paper has to cover the text: where
+    // it covers only a sliver - the hole inside a hand-drawn letter - the English
+    // stays legible and a translation drawn there would be a fragment on the
+    // drawing. v45 tested whether eraseLetteringBox painted anything instead, and
+    // that was wrong: on a normal balloon the paper already covers the lettering,
+    // so there is nothing left for it to paint and it reported a refusal. That
+    // cost 43 of 79 blocks on Solo Leveling ch1.
+    // Measured cover of the lettering in the block's own box: real balloons on
+    // Solo Leveling ch1 run from 0.35 to 1.00 (median 1.00), the hand-lettered
+    // splash on Tower of God page 5 is 0.03.
+    try {
+      const cover = maskCoversInk(bitmap, mask, b.bbox);
+      if (cover !== null && cover < 0.3) {
+        pg.english.push({ why: 'the paper does not cover this text', text: String(b.srcText || '').slice(0, 60) });
+        continue;
+      }
+    } catch { /* a check that fails must not stop the paint */ }
+    try { eraseLetteringBox(mask, b.bbox, st); } catch { /* the fill must never break a paint */ }
     // and the fill has to be complete: English still legible around the Arabic
     // is worse than English, so a block that cannot be cleared is left alone
     try {
