@@ -614,6 +614,10 @@ button.secondary.wide{width:100%; margin-top:8px}
 /* how far the chapter has got, in the reader's own bar */
 .rprog{ display:inline-block; margin-left:6px; font-size:11px; font-variant-numeric:tabular-nums;
   color:var(--muted); background:rgba(127,127,127,.14); border-radius:999px; padding:1px 7px; }
+/* the last of the small type, lifted to the same floor (kept last so it wins) */
+.field label,.field small,.panel small,.panel .small,#importNote,.card .meta,.card .name{
+  font-size:max(var(--min-type),0.8125rem);
+}
 </style>
 </head>
 <body>
@@ -623,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v40.20261216.1513';
+    var BUILD = 'v41.20261216.1515';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
