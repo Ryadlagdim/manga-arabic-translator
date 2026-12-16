@@ -5,9 +5,9 @@ Handoff note for the next agent. Facts only.
 ## Current build
 
 - Live: https://ryadlagdim.github.io/manga-arabic-translator/ - `index.html` in this repo, single file, no build step.
-- Version in the page: `v35.20261216.1425` (258,752 bytes, sha256 733f7efe...). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
+- Version in the page: `v45.20261216.1635` (269,931 bytes, sha256 `b5ee3b919b99d3ab10679fd5841b75537d4c02003c430e1f6c7de732e2f6a854`, commit `cb0a07b`). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
 - THERE IS NO SOURCE TREE IN THIS REPO. Only `index.html` (the built bundle), `README.md`, `STATE.md`, `.nojekyll`, `worker/worker.js`. Every change is a surgical patch to `index.html` itself.
-- Deploy route: the browser (cloud browser, config-c is signed in to GitHub) fetches the live page, applies a gzipped JSON payload of line-based edits built locally, uploads it through the repo's Upload files form, then commits. Verify the commit and the live page by sha256 against the local file. A workspace file cannot be pushed into the browser, so never try to upload a locally built file directly.
+- Deploy route that works: the browser (cloud browser, config-c is signed in to GitHub) fetches the live page, applies a list of exact find/replace pairs to that text, checks the result's sha256 against the file built locally, then sets that File on the repo's Upload files page (`input[type=file]`, id `upload-manifest-files-input`) through a DataTransfer, fills `#commit-summary-input` and clicks the "Commit changes" button. A workspace file cannot be pushed into the browser, so never try to upload a locally built file directly. GitHub Pages rebuild has been fast (under a minute) but it can lag, so poll the live sha256 rather than assuming.
 - `worker/worker.js` in this repo is STALE: the deployed Worker also serves `/text` (vision read of one balloon crop) which this copy does not have. The deployed Worker translates into Arabic only.
 
 ## Build history, with the hash of the deployed file
@@ -21,7 +21,31 @@ Handoff note for the next agent. Facts only.
 | v32 | c325d482 | balloon finder: runtime tag no longer trusted once dead, 45 s model download, one retry, download paid outside the page budget, visible weak-reader bar with retry, import proxy retries once |
 | v33 | 19c856ca | one failed page no longer condemns the session to the weak reader; bar clears when the finder loads |
 | v34 | 166cc560 | a block is fully replaced or left in English: coverage check before the erase, never a fragment on top of English |
-| v35 | 733f7efe | the detector is only marked down for failures of the finder itself, not for any message containing "model" |
+| v35 | 733f7efe | the detector is only marked down for failures of the finder itself, not for any message containing "model"; STATE.md rewritten |
+| v36 | fe761f41 | design pass: one token set, `svh` heights, no sideways scroll at 390 px, share card |
+| v38 | dcf04166 | erase coverage checked after the fill, truthful footer, last small labels |
+| v39 | 001eb7f4 | erase coverage counts only a stroke surrounded by the fill, not the balloon outline or the drawing |
+| v40 | b3321af8 | version chip lifted to the text floor |
+| v41 | ccef5ad8 | last small labels in settings lifted to the text floor |
+| v42 | 897c3d62 | erase coverage compares against the fill's own paper luminance, so light lettering on dark paper is seen |
+| v43 | f2789e31 | the fit test also requires the fitted type to fit inside the clip, not only the block box. Built, never committed on its own. |
+| v44 | 0d4778f1 | French option disabled and labelled, so a broken French could not be reached (commit `eae8470`, carries v43 too) |
+| v45 | b5ee3b91 | a block whose box cannot be cleared is left in English; a translation the paper cuts below half is refused; finder preloads at app open; model kept in the browser; "French (soon)"; a stored French choice falls back to Arabic (commit `cb0a07b`) |
+
+v37 was built and never committed; its change is part of v38.
+
+## The French fragment, root cause, measured on the live page
+
+Symptom (v42 to v44, Tower of God s1 ep1 page 1, French): the hand-lettered splash "WHAT DO YOU DESIRE?" kept its English and a fragment "REZ" was drawn inside the O.
+
+Measured with `window.__dbgMask` / `window.__dbgDraw` on the live v44 page, block 0, box 438 x 32 = 14,016 px:
+
+- `balloonMask` returns a paper region of 190 px, 1.4 % of the box: the flood fill from the box centre starts inside the hole of a hand-lettered letter and fills only that pocket. `mask.paper` (6,760) is the raw count of paper-coloured pixels, not the region that is kept; the canvas holds the kept region.
+- `eraseLetteringBox` therefore skips the box (`eraseSkipped`), because paper is under 45 % of the text box. The English is never cleared.
+- The paint went on anyway, clipped to that 190 px pocket: 106 px of the French survived the clip and landed inside the O.
+- Proof it erased nothing: dark pixels inside the block's box were 3,740 before the paint and 3,795 after. After v45 the same measurement is 3,740 and 3,740.
+
+v43's clip-aware fit test could not catch it, because the clip it tested against was that same tiny pocket.
 
 ## Design decisions, argued and settled with the user
 
@@ -34,9 +58,12 @@ Handoff note for the next agent. Facts only.
 7. Never paint over artwork: the fill is the balloon's own paper colour, the Arabic is clipped to the paper, and a box that is mostly drawing is left in English instead.
 8. Fill order: erase the English to its own box (dilated 3 px, paper colour, opaque), then draw the Arabic.
 9. Audit: compare source against render inside the block's text box, lettering of either polarity, skipping pixels covered by Arabic ink. Never report zero from a measurement not validated against a known-bad case.
-10. Measurement trap: a chapter reopened from the on-device cache shows the Arabic but does not re-run the paint code, so `window.__ovStats` stays empty. Clear the app's cache (reader menu) and re-run cold before believing a zero.
-11. A block is either fully replaced or left in English. The fitted translation must fill at least 30% of the replaced box area and 40% of its height, or nothing is erased and the English stays. Checked before the irreversible fill.
+10. Measurement trap: a chapter reopened from the on-device cache shows the translation but does not re-run the paint code, so `window.__ovStats` stays empty. Repaint explicitly (`paintOverlay(page, page.overlayCanvas, page.bitmap)`) before believing a zero.
+11. A block is either fully replaced or left in English. The fitted translation must fill at least 30 % of the replaced box area and 40 % of its height, fit inside the clip, and keep at least half of its type after the clip. Checked before the irreversible fill.
 12. The balloon finder is optional but its absence must be visible: a bar says the weaker reader is running and offers a retry. A page that fell back must never be reported as a clean done.
+13. The erase reports whether it actually erased, and the paint stops when it did not: a box with too little paper under the text cannot be cleared, so drawing there would be a translation on top of legible English. (v45)
+14. The finder starts loading at app open, quietly - a failed preload is not a session failure, the first real page gets its own attempt - and the 11 MB model is kept in the browser's IndexedDB, re-checked by size and sha256 on every load. (v45)
+15. A stored output language whose option is disabled falls back to Arabic, so a saved French choice cannot reach a language that is switched off. (v45)
 
 ## Measured numbers (live site, cold, real detector on every page)
 
@@ -44,23 +71,30 @@ Handoff note for the next agent. Facts only.
 | --- | --- | --- | --- | --- | --- |
 | Solo Leveling ch1, webtoon, URL import | v28 | 63 | 76 / 80 | 3 | 4 |
 | Solo Leveling ch1 | v34 | 63 | 74 / 79 | 4 | 4 |
+| Solo Leveling ch1 | v39 / v42, repainted | 63 | 74 / 79 | - | 4 |
 | Tower of God s1 ep1, webtoon, URL import | v33 | 8 | 4 / 11 | - | 3 |
 | Tower of God s1 ep1 | v34 | 8 | 1 / 9 | - | 0 |
+| Tower of God s1 ep1, French | v45 | 8 | 2 / 18 | 8 | not measured |
 
-The v34 rule costs about 2 balloons and one page of English on Solo Leveling; it removed every leak on Tower of God. It does NOT fix the remaining Solo Leveling leaks, which come from the erase not covering the lettering, not from fragment size.
+The v34 rule costs about 2 balloons and one page of English on Solo Leveling; it removed every leak on Tower of God. It does NOT fix the remaining Solo Leveling leaks, which come from the erase not covering the lettering, not from fragment size. The v39 and v42 coverage guarantees cost 0 blocks on Solo Leveling.
+
+On Tower of God ep1 in French under v45, page 1 is clean: both blocks are left in English (`no paper under the text` in French, `translation too small for the box` in Arabic) and the box is untouched. Page 5 is the only page where French actually draws (2 blocks) and it has NOT been looked at yet.
 
 Earlier builds on the same chapters: webtoon v25 6 pages with English, v27 14, v28 3; manhua v25 9, v26 10, v28 4; manga v25 28, v26 28, v28 10. The manhua and black-and-white chapters were imported from local page files that did NOT transfer to this agent, so they cannot be re-measured without the files or a URL that serves them as images.
 
 ## Open items
 
-- French is deployed (v30/v31) but never looked at: no French page or French PDF has been rendered and inspected. RTL must not apply to French and a long French sentence must fit its bubble.
+- French is disabled in the UI. It has not been re-enabled, and should not be until a page where French actually draws is clean. Page 5 of Tower of God ep1 is that test.
 - The remaining Solo Leveling leaks (erase coverage) are unfixed and counted by the audit.
+- The audit is not language-aware: French ink is lettering-shaped, so a French run inflates the leak count. Make it language-aware, or suppress the leak count for non-Arabic runs and say so. Do not report a number that is known to be wrong.
+- The black-and-white chapter from MangaDex has not been run. It is the honest test of the polarity fix (light lettering on dark paper) and it is a row of the design checklist table.
 - The per-series glossary exists in code (`loadGlossary`/`saveGlossary`/`glossaryMark`/`glossaryUnmark`, a Names panel in Settings) but has never been verified end to end.
 - PDF export is verified (v29): 63 pages, reading order, 4.9 MB, opened and inspected.
+- The phone-width render check (`tools cloud_browser set-viewport --preset mobile`, 390 x 844) works and was used on v45: settings lay out correctly and the French option reads "French (soon)" and is disabled.
 
 ## Roadmap, in the order the user asked for
 
 1. PDF export - done and verified (v29).
-2. Output language: Arabic default, French second - built (v30/v31), not yet visually verified.
+2. Output language: Arabic default, French second - built (v30/v31), fixed (v45), still disabled pending a clean French page.
 3. Per-series glossary - code exists, unverified.
 4. Page-level model: one call returning all balloons of a page in reading order. Not built. It needs a new endpoint on the Worker; the Cloudflare dashboard is reachable and signed in on config-h, so it can be deployed. Assessment already sent to the main agent: it should be a second pass after the detector, with the detector's balloon count as the expected answer, falling back to the per-balloon path when the count differs or the call fails.
