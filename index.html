@@ -570,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v30.20261216.1245';
+    var BUILD = 'v31.20261216.1232';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -2913,12 +2913,15 @@ function openDb() {
 }
 
 async function cacheKeyFor(page) {
-  if (page.srcUrl) return `u:${page.srcUrl}|${targetLang()}`;
+  // the language only enters the key for French: Arabic keeps the keys it has
+  // always had, so every page translated before this build still counts as done
+  const lang = targetLang() === 'fr' ? '|fr' : '';
+  if (page.srcUrl) return `u:${page.srcUrl}${lang}`;
   if (!page.blob) return '';
   const buf = await page.blob.arrayBuffer();
   const digest = await crypto.subtle.digest('SHA-256', buf.slice(0, 65536));
   const hex = [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
-  return `b:${hex}:${page.blob.size}|${targetLang()}`;
+  return `b:${hex}:${page.blob.size}${lang}`;
 }
 
 async function readCached(key) {
