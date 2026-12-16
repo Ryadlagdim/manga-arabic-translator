@@ -570,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v31.20261216.1232';
+    var BUILD = 'v32.20261216.1410';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -1547,15 +1547,23 @@ let sessionPromise = null;
 // set once the model has failed in this session: a page must not pay the
 // download timeout again and again
 let detectorDown = false;
+// why it went down, so the page can say it out loud instead of pretending
+let detectorError = '';
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
-    if (document.querySelector(`script[src="${src}"]`)) { resolve(); return; }
+    // A tag sitting in the document proves nothing: the first attempt may have
+    // died before the script ran. Resolving on it made every later attempt in
+    // the session fail with "runtime missing" without ever trying again.
+    const existing = document.querySelector(`script[src="${src}"]`);
+    if (existing && existing.dataset.loaded === '1') { resolve(); return; }
+    existing?.remove();
     const s = document.createElement('script');
     s.src = src;
     s.async = true;
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error('could not load the detector runtime'));
+    s.dataset.loaded = '0';
+    s.onload = () => { s.dataset.loaded = '1'; resolve(); };
+    s.onerror = () => { s.remove(); reject(new Error('could not load the detector runtime')); };
     document.head.append(s);
   });
 }
@@ -1580,7 +1588,7 @@ function markDetectorDown() {
 
 async function getDetector({ onStatus } = {}) {
   if (sessionPromise) return sessionPromise;
-  sessionPromise = (async () => {
+  const loadOnce = async () => {
     onStatus?.('Loading detector');
     await loadScript(ORT_SCRIPT);
     const ort = window.ort;
@@ -1593,7 +1601,7 @@ async function getDetector({ onStatus } = {}) {
     // a slow or blocked download must not leave pages waiting forever: the
     // caller falls back to the component hunt when this throws
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 15000);
+    const timer = setTimeout(() => abort.abort(), 45000);
     let res;
     try {
       res = await fetch(MODEL_URL, { cache: 'force-cache', signal: abort.signal });
@@ -1611,12 +1619,70 @@ async function getDetector({ onStatus } = {}) {
       graphOptimizationLevel: 'all',
     });
     return { ort, session };
+  };
+  sessionPromise = (async () => {
+    try {
+      return await loadOnce();
+    } catch (first) {
+      // 11 MB on mobile data often dies halfway through the first try, and
+      // giving up there costs the whole session: one more attempt, fresh request
+      onStatus?.('Retrying the balloon finder');
+      await sleep(1500);
+      document.querySelector(`script[src="${ORT_SCRIPT}"]`)?.remove();
+      try {
+        return await loadOnce();
+      } catch (e) {
+        detectorError = String((e && e.message) || e);
+        throw e;
+      }
+    }
   })().catch((e) => {
     sessionPromise = null;
     detectorDown = true;
+    if (!detectorError) detectorError = String((e && e.message) || e);
+    noteWeakReader();
     throw e;
   });
   return sessionPromise;
+}
+
+// The model is optional; the weaker built-in reader is not a reason to report a
+// clean "done". This puts a bar on the page that says which reader ran, and a
+// button that tries the balloon finder again.
+function noteWeakReader() {
+  try {
+    if (document.getElementById('weakReader')) return;
+    const bar = document.createElement('div');
+    bar.id = 'weakReader';
+    bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:60;display:flex;gap:10px;align-items:center;'
+      + 'justify-content:center;flex-wrap:wrap;padding:10px 14px;background:#3a2a12;border-bottom:1px solid #6b4c1a;'
+      + 'color:#f2d9a8;font:13px/1.4 ui-sans-serif,system-ui,Arial,sans-serif;text-align:center';
+    const text = document.createElement('span');
+    text.textContent = 'The balloon finder did not load, so pages are being read by the weaker built-in reader: '
+      + 'fewer balloons found and more English left on the page.';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Try again';
+    btn.style.cssText = 'border:1px solid #8a6420;background:#5a3f12;color:#f7e6c4;border-radius:8px;'
+      + 'padding:5px 10px;cursor:pointer;font:inherit';
+    btn.addEventListener('click', async () => {
+      detectorDown = false;
+      detectorError = '';
+      sessionPromise = null;
+      btn.disabled = true;
+      try {
+        await getDetector({ onStatus: (msg) => { btn.textContent = msg; } });
+        bar.remove();
+        toast('Balloon finder loaded. Translate the page again.');
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = 'Try again';
+        toast('The balloon finder still could not load.');
+      }
+    });
+    bar.append(text, btn);
+    document.body.append(bar);
+  } catch { /* a notice must never break the page */ }
 }
 
 const sigmoid = (x) => 1 / (1 + Math.exp(-x));
@@ -5040,18 +5106,27 @@ const PROXIES = [
  */
 async function fetchChapterHtml(url) {
   const attempts = [];
-  for (const make of PROXIES) {
-    const target = make(url);
-    try {
-      const res = await fetch(target, {
-        headers: make === PROXIES[0] ? { 'x-respond-with': 'html' } : undefined,
-      });
-      if (!res.ok) { attempts.push(`${new URL(target).host}: HTTP ${res.status}`); continue; }
-      const text = await res.text();
-      if (text.length < 400) { attempts.push(`${new URL(target).host}: empty body`); continue; }
-      return text;
-    } catch (e) {
-      attempts.push(`${new URL(target).host}: ${e.message}`);
+  // A busy reader proxy is the most common failure and it is transient: the
+  // same request a few seconds later usually works. Showing him "the link is
+  // broken" for a busy proxy is wrong, so the whole list is walked twice.
+  for (let round = 0; round < 2; round += 1) {
+    if (round) {
+      noteImport('The reader proxy is busy, trying again…');
+      await sleep(2000);
+    }
+    for (const make of PROXIES) {
+      const target = make(url);
+      try {
+        const res = await fetch(target, {
+          headers: make === PROXIES[0] ? { 'x-respond-with': 'html' } : undefined,
+        });
+        if (!res.ok) { attempts.push(`${new URL(target).host}: HTTP ${res.status}`); continue; }
+        const text = await res.text();
+        if (text.length < 400) { attempts.push(`${new URL(target).host}: empty body`); continue; }
+        return text;
+      } catch (e) {
+        attempts.push(`${new URL(target).host}: ${e.message}`);
+      }
     }
   }
   throw new Error(`The chapter page could not be fetched. ${attempts.join(' · ')}`);
@@ -5526,7 +5601,22 @@ const ML = { modelDown: false, hardFails: 0, dead: false };
 
 async function runPage(page) {
   if (ML.dead) throw new Error('the text reader could not start on this device');
-  const useModel = !ML.modelDown;
+  let useModel = !ML.modelDown;
+  // The balloon finder downloads 11 MB the first time. That cost belongs to the
+  // app starting, not to the first page: paying it inside the page's 25 s is
+  // what dropped a fresh chapter onto the weak reader and still reported done.
+  if (useModel && !detectorReady() && !detectorUnavailable()) {
+    try {
+      page.stage = 'Loading the balloon finder';
+      updateCard(page);
+      await withTimeout(getDetector({ onStatus: (msg) => { page.stage = msg; updateCard(page); } }), 120000, 'loading the balloon finder');
+    } catch (e) {
+      console.warn('[page] balloon finder unavailable:', e.message);
+      useModel = false;
+      noteWeakReader();
+    }
+  }
+  if (!useModel) noteWeakReader();
   try {
     await withTimeout(processPage(page, { useModel }), PAGE_BUDGET_MS, 'translating this page');
     ML.hardFails = 0;
@@ -5542,6 +5632,7 @@ async function runPage(page) {
       await withTimeout(processPage(page, { useModel: false }), PAGE_BUDGET_MS, 'translating this page without the model');
       page.path = 'heuristic-after-model-fail';
       ML.hardFails = 0;
+      noteWeakReader();
     } else {
       ML.hardFails += 1;
       throw e;
