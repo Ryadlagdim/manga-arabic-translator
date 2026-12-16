@@ -570,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v29.20261216.1215';
+    var BUILD = 'v30.20261216.1245';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -678,6 +678,14 @@ button.secondary.wide{width:100%; margin-top:8px}
       <label for="optVision">Bulles non lues (Cloudflare AI)</label>
       <input id="optVision" type="checkbox" checked>
       <small>Une petite découpe de la bulle est envoyée au Worker pour être lue, une seule fois par bulle. Décoche pour que rien ne quitte l'appareil : la page est alors lue uniquement sur ton téléphone.</small>
+    </div>
+    <div class="field">
+      <label for="optTarget">Output language</label>
+      <select id="optTarget">
+        <option value="ar" selected>Arabic</option>
+        <option value="fr">French</option>
+      </select>
+      <small>Arabic is drawn right to left in an Arabic font. French keeps the same bubble, laid out left to right.</small>
     </div>
     <div class="field">
       <label for="optFont">Arabic font</label>
@@ -1340,6 +1348,8 @@ const FONTS = {
   naskh: { family: '"Noto Naskh Arabic"', weight: 500, label: 'Noto Naskh Arabic' },
 };
 
+const LATIN_FAMILY = 'ui-sans-serif, system-ui, "Segoe UI", Arial, sans-serif';
+
 const LINE_HEIGHT = 1.4;
 
 async function ensureFonts(timeoutMs = 2500) {
@@ -1385,9 +1395,10 @@ function layoutBlock(ctx, block, opts) {
   const boxW = Math.max(16, (bb.x1 - bb.x0) * 0.95);
   const boxH = Math.max(10, bb.y1 - bb.y0);
   const font = FONTS[opts.font] || FONTS.cairo;
-  const family = block.latin ? 'ui-sans-serif, system-ui, "Segoe UI", Arial, sans-serif' : familyOf(font);
+  const latin = block.latin || opts.target === 'fr';
+  const family = latin ? LATIN_FAMILY : familyOf(font);
 
-  const apply = (size) => { ctx.font = `${block.latin ? 700 : font.weight} ${size}px ${family}`; };
+  const apply = (size) => { ctx.font = `${latin ? 700 : font.weight} ${size}px ${family}`; };
   const fits = (lines, size) =>
     lines.length * size * LINE_HEIGHT <= boxH + 0.5 &&
     lines.every((l) => ctx.measureText(l).width <= boxW + 0.5);
@@ -1447,8 +1458,29 @@ function isArabicSafe(text) {
   return arabic / letters >= 0.8;
 }
 
+/** French output: the same gate as the Arabic one, on the other script. */
+function isLatinSafe(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (/[\u0600-\u06FF]{2,}/.test(s)) return false;
+  const latin = (s.match(/[A-Za-z\u00C0-\u024F]/g) || []).length;
+  const letters = (s.match(/[A-Za-z\u00C0-\u024F\u0600-\u06FF]/g) || []).length;
+  if (!letters) return false;
+  return latin / letters >= 0.8;
+}
+
+/**
+ * Nothing is drawn unless the string is in the language that was asked for.
+ * A block left in English is the fallback itself and is never drawn over.
+ */
+function isDrawable(text, isFallback, target) {
+  if (isFallback) return false;
+  return target === 'fr' ? isLatinSafe(text) : isArabicSafe(text);
+}
+
 function drawBlock(ctx, block, opts) {
-  if (!isArabicSafe(block.text)) return null;
+  opts = { ...opts, target: (opts && opts.target) || targetLang() };
+  if (!isDrawable(block.text, block.latin, opts.target)) return null;
   const layout = layoutBlock(ctx, block, opts);
   if (!layout) return null;
   const bb = block.bbox;
@@ -1465,12 +1497,12 @@ function drawBlock(ctx, block, opts) {
     ctx.rect(block.clip.x, block.clip.y, block.clip.w, block.clip.h);
     ctx.clip();
   }
-  ctx.direction = block.latin ? 'ltr' : 'rtl';
+  ctx.direction = (block.latin || opts.target === 'fr') ? 'ltr' : 'rtl';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = block.color || '#101014';
   const font = FONTS[opts.font] || FONTS.cairo;
-  ctx.font = `${block.latin ? 700 : font.weight} ${layout.size}px ${block.latin ? 'ui-sans-serif, system-ui, "Segoe UI", Arial, sans-serif' : font.family}`;
+  ctx.font = `${(block.latin || opts.target === 'fr') ? 700 : font.weight} ${layout.size}px ${(block.latin || opts.target === 'fr') ? LATIN_FAMILY : font.family}`;
   layout.lines.forEach((line, i) => {
     ctx.fillText(line, cx, top + layout.lineHeight * (i + 0.5));
   });
@@ -2594,7 +2626,9 @@ function localInterjection(text) {
 }
 
 // every engine gave up: fill what is left from the local table only
-function fillLocal(out, texts) {
+function fillLocal(out, texts, target) {
+  // the table below is Arabic only: it must never fill a French page
+  if (target === 'fr') return out;
   for (const t of texts) {
     if (out.get(t)) continue;
     const ar = localInterjection(t);
@@ -2722,14 +2756,15 @@ async function translateAll(texts, opts = {}) {
       done = Math.min(unique.length, i + CHUNK + (unique.length - pending.length));
       onProgress?.(done, unique.length);
     }
-    return fillLocal(out, unique);
+    return fillLocal(out, unique, opts.target);
   }
 
   let chain = provider === 'auto' ? ['google', 'mymemory'] : [provider];
 
   // Workers AI runs through our own Worker, which holds the model and the KV
   // cache, and it translates the page's lines together so they read as dialogue
-  if (provider === 'workers') {
+  if (provider === 'workers' && (opts.target || 'ar') !== 'ar') chain = ['google', 'mymemory'];
+  if (provider === 'workers' && (opts.target || 'ar') === 'ar') {
     const CHUNK = 20;
     for (let i = 0; i < pending.length; i += CHUNK) {
       if (shouldStop?.()) break;
@@ -2749,7 +2784,7 @@ async function translateAll(texts, opts = {}) {
     }
     persist();
     const left = unique.filter((t) => !out.get(t));
-    if (!left.length) return fillLocal(out, unique);
+    if (!left.length) return fillLocal(out, unique, opts.target);
     pending.length = 0;
     pending.push(...left);
     chain = ['google', 'mymemory'];
@@ -2812,7 +2847,7 @@ async function translateAll(texts, opts = {}) {
   }
   if (failed.length) console.warn('[translate] still empty after retries', failed.length);
   persist();
-  return fillLocal(out, unique);
+  return fillLocal(out, unique, opts.target);
 }
 
 
@@ -2878,12 +2913,12 @@ function openDb() {
 }
 
 async function cacheKeyFor(page) {
-  if (page.srcUrl) return `u:${page.srcUrl}`;
+  if (page.srcUrl) return `u:${page.srcUrl}|${targetLang()}`;
   if (!page.blob) return '';
   const buf = await page.blob.arrayBuffer();
   const digest = await crypto.subtle.digest('SHA-256', buf.slice(0, 65536));
   const hex = [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
-  return `b:${hex}:${page.blob.size}`;
+  return `b:${hex}:${page.blob.size}|${targetLang()}`;
 }
 
 async function readCached(key) {
@@ -3080,7 +3115,12 @@ async function buildPdf(blobs) {
 
 
 const SETTINGS_KEY = 'manga-ar:settings';
-const DEFAULTS = { source: 'eng', provider: 'auto', key: '', font: 'cairo', layout: 'shrink', theme: 'system', vision: true, proxy: 'https://manga-img-proxy.lagdimsoussiryad.workers.dev/' };
+const DEFAULTS = { source: 'eng', target: 'ar', provider: 'auto', key: '', font: 'cairo', layout: 'shrink', theme: 'system', vision: true, proxy: 'https://manga-img-proxy.lagdimsoussiryad.workers.dev/' };
+
+// The language the balloons are redrawn in. Arabic is the default and the only
+// one that gets RTL layout and the Arabic fonts; French goes through the same
+// Latin drawing path the untranslated fallback already uses.
+const targetLang = () => (S.settings && S.settings.target === 'fr' ? 'fr' : 'ar');
 
 const S = {
   pages: [],
@@ -3108,7 +3148,7 @@ const dom = {};
 function init() {
   const ids = ['drop', 'fileInput', 'pickBtn', 'sampleBtn', 'settingsBtn', 'settings', 'toolbar', 'status',
     'startBtn', 'stopBtn', 'zipBtn', 'clearBtn', 'pages', 'optSource', 'optProvider', 'optKey', 'keyField',
-    'optFont', 'optProxy', 'optLayout', 'optVision', 'addMoreBtn', 'importRow', 'urlInput', 'importBtn', 'importNote', 'readBtn',
+    'optTarget', 'optFont', 'optProxy', 'optLayout', 'optVision', 'addMoreBtn', 'importRow', 'urlInput', 'importBtn', 'importNote', 'readBtn',
     'reader', 'readerPages', 'readerCount', 'readerClose', 'readerTop', 'readerBar',
     'readerToggle', 'readerMenu', 'readerTitle', 'readerZip', 'readerSettings',
     'readerTheme', 'readerPdf', 'readerGlossary', 'glossary', 'glossaryList', 'glossaryAdd', 'glossaryClose', 'resumeBtn',
@@ -3125,6 +3165,7 @@ function init() {
 
 function applySettingsToForm() {
   dom.optSource.value = S.settings.source;
+  if (dom.optTarget) dom.optTarget.value = targetLang();
   dom.optProvider.value = S.settings.provider;
   dom.optKey.value = S.settings.key;
   dom.optFont.value = S.settings.font;
@@ -3269,6 +3310,23 @@ function wireEvents() {
   });
 
   dom.optSource.addEventListener('change', () => { S.settings.source = dom.optSource.value; saveSettings(); resetOCR(); });
+  // switching the output language makes every page that was already done a
+  // result for the other language: the pages go back to the queue and the
+  // stored results are kept apart by language, so nothing is lost either way
+  dom.optTarget?.addEventListener('change', () => {
+    S.settings.target = dom.optTarget.value === 'fr' ? 'fr' : 'ar';
+    saveSettings();
+    for (const page of S.pages) {
+      page.status = 'queued'; page.stage = 'Waiting'; page.progress = 0;
+      page.blocks = []; page.overlayCanvas = null; page.resultBlob = null; page.resultURL = null;
+      page.error = null; page.cacheChecked = false; page.attempts = 0; page.path = null;
+      page.busy = false; page.queued = false;
+      updateCard(page);
+      syncReaderPage(page);
+    }
+    toast(S.settings.target === 'fr' ? 'Les bulles seront redessinées en français.' : 'The balloons will be redrawn in Arabic.');
+    queueNearby();
+  });
   dom.optProxy.addEventListener('input', () => { S.settings.proxy = dom.optProxy.value.trim(); saveSettings(); });
   // the model reads only the balloons the local reader missed; turning it off
   // keeps every page on the device and the page still renders, just with the
@@ -4757,7 +4815,7 @@ async function processPage(page, { useModel = true } = {}) {
       // the whole page goes with the request, so the lines read as dialogue
       context: paintable.map((b) => b.srcText).join(' | ').slice(0, 600),
       source: settings.source.split('+')[0] === 'chi_sim' || settings.source.split('+')[0] === 'jpn' ? 'zh' : 'en',
-      target: 'ar',
+      target: targetLang(),
       key: settings.key,
       shouldStop: () => S.stop,
       onProgress: (done, total) => {
@@ -4771,7 +4829,8 @@ async function processPage(page, { useModel = true } = {}) {
       const mark = marked[bi];
       const raw = map.get(mark.text);
       const tr = raw ? glossaryUnmark(raw, mark.used) : raw;
-      const plausible = tr && tr.length <= Math.max(32, b.srcText.length * 4) && !looksLikeJunk(tr);
+      const plausible = tr && tr.length <= Math.max(32, b.srcText.length * 4)
+        && (targetLang() === 'fr' ? isLatinSafe(tr) : !looksLikeJunk(tr));
       if (plausible) { b.text = tr; b.latin = false; }
       else { b.text = b.srcText; b.latin = true; failed += 1; }
     }
@@ -4782,7 +4841,7 @@ async function processPage(page, { useModel = true } = {}) {
     const junk = paintable.filter((b) => b.latin && b.srcText);
     if (junk.length) {
       const accept = (b, tr) => {
-        if (!tr || looksLikeJunk(tr)) return false;
+        if (!tr || (targetLang() === 'fr' ? !isLatinSafe(tr) : looksLikeJunk(tr))) return false;
         b.text = tr;
         b.latin = false;
         failed -= 1;
@@ -4794,7 +4853,7 @@ async function processPage(page, { useModel = true } = {}) {
         if (!left.length) break;
         if (settings.provider === engine) continue;
         const again = await translateAll(left.map((b) => b.srcText), {
-          provider: engine, source: 'en', target: 'ar', shouldStop: () => S.stop,
+          provider: engine, source: 'en', target: targetLang(), shouldStop: () => S.stop,
         });
         for (const b of left) accept(b, again.get(b.srcText));
       }
@@ -4809,7 +4868,7 @@ async function processPage(page, { useModel = true } = {}) {
         }
         if (!clauses.size) continue;
         const flat = [...new Set([...clauses.values()].flat())];
-        const map2 = await translateAll(flat, { provider: engine, source: 'en', target: 'ar', shouldStop: () => S.stop });
+        const map2 = await translateAll(flat, { provider: engine, source: 'en', target: targetLang(), shouldStop: () => S.stop });
         for (const [b, parts] of clauses) {
           if (!b.latin) continue;
           const joined = parts.map((x) => map2.get(x)).filter(Boolean).join(' ').trim();
@@ -4823,7 +4882,7 @@ async function processPage(page, { useModel = true } = {}) {
         for (const b of left) {
           const words = [...new Set(String(b.srcText).split(/\s+/).filter((w) => /[A-Za-z]{2,}/.test(w)))];
           if (!words.length) continue;
-          const m4 = await translateAll(words, { provider: 'google', source: 'en', target: 'ar', shouldStop: () => S.stop });
+          const m4 = await translateAll(words, { provider: 'google', source: 'en', target: targetLang(), shouldStop: () => S.stop });
           const joined = words.map((w) => m4.get(w)).filter(Boolean).join(' ').trim();
           accept(b, joined);
         }
@@ -4843,7 +4902,7 @@ async function processPage(page, { useModel = true } = {}) {
           }
           if (soft.size) {
             const map3 = await translateAll([...soft.values()], {
-              provider: 'google', source: 'en', target: 'ar', shouldStop: () => S.stop,
+              provider: 'google', source: 'en', target: targetLang(), shouldStop: () => S.stop,
             });
             for (const [b, t] of soft) {
               if (!b.latin) continue;
