@@ -594,7 +594,7 @@ button.secondary.wide{width:100%; margin-top:8px}
 }
 
 /* which build is running, and the one-line notice when a newer one is live */
-.build { font-size: 11px; letter-spacing: .02em; opacity: .55; align-self: center; font-variant-numeric: tabular-nums; }
+.build { font-size: max(var(--min-type), 0.8125rem); letter-spacing: .02em; opacity: .75; align-self: center; }
 .newbuild { position: fixed; top: 0; left: 0; right: 0; z-index: 60; padding: 8px 12px; text-align: center;
   font-size: 13px; background: #1f6feb; color: #fff; }
 
@@ -623,7 +623,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v39.20261216.1508';
+    var BUILD = 'v40.20261216.1513';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
