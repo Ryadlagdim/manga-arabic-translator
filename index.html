@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v52.20261216.2207';
+    var BUILD = 'v51.20261216.2126';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -1468,12 +1468,7 @@ function layoutBlock(ctx, block, opts) {
   const medLine = heights.length ? heights[Math.floor(heights.length / 2)] : boxH * 0.6;
   // the size comes from the balloon's usable area, not from the English it
   // replaces: start large and shrink only until the whole text fits
-  // The cap used to follow the English lettering (2.2x its line height), which
-  // is why the scale ladder did nothing on a one-line block: the cap bound the
-  // size before sizeScale could reach it. The balloon owns the size now: type
-  // may grow until it fills 0.6 of the balloon's height, with the old lettering
-  // kept only as a floor so a small box still gets readable type.
-  const cap = Math.max(12, Math.min(boxH * 0.6, medLine * 4));
+  const cap = Math.max(12, medLine * 2.2);
   let start = Math.min(boxH * 0.8, boxW * 0.6, cap, 96) * (opts.sizeScale || 1);
   // the floor is low on purpose: a small Arabic line inside the balloon always
   // beats English left visible
