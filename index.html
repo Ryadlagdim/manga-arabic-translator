@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v49.20261216.1944';
+    var BUILD = 'v50.20261216.2048';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -2220,6 +2220,25 @@ const COMMON_WORDS = new Set(['I', 'A', 'IS', 'IT', 'AS', 'AT', 'IN', 'ON', 'OR'
 function digitToLetters(tok) {
   return String(tok).split('').map((c) => DIGIT_LOOKALIKE[c] || c).join('');
 }
+/** A token the reader mixed letters and digits in ("1S", "S50"). Returns the
+ *  common word it spells, or null. Only a word this list knows is ever written
+ *  over a token, so a real code such as "3D" or "B12" is left alone. */
+function mixedTokenWord(core) {
+  const up = String(core).toUpperCase();
+  const full = digitToLetters(up);
+  if (COMMON_WORDS.has(full)) return full;
+  // one digit too many: "S50" reads as S + a stray 5 + 0 -> SO
+  for (let i = 0; i < up.length; i += 1) {
+    if (!/\d/.test(up[i])) continue;
+    const cand = digitToLetters(up.slice(0, i) + up.slice(i + 1));
+    if (cand.length >= 2 && COMMON_WORDS.has(cand)) return cand;
+  }
+  return null;
+}
+function splitAffixes(tok) {
+  const m = String(tok).match(/^([^A-Za-z0-9]*)([A-Za-z0-9]+)([^A-Za-z0-9]*)$/);
+  return m ? { pre: m[1], core: m[2], post: m[3] } : null;
+}
 function cleanReaderDigits(text) {
   const s = String(text || '');
   if (!/\d/.test(s)) return s;
@@ -2232,9 +2251,25 @@ function cleanReaderDigits(text) {
   const replace = new Map();
   words.forEach((idx, k) => {
     const tok = parts[idx];
-    if (!isDigitTok(tok)) return;
+    const aff = splitAffixes(tok);
+    const core = aff ? aff.core : tok;
+    const isMixed = !!aff && /\d/.test(core) && /[A-Za-z]/.test(core) && core.length >= 2;
+    if (!isDigitTok(tok) && !isMixed) return;
     const prev = k > 0 ? parts[words[k - 1]] : null;
     const next = k < words.length - 1 ? parts[words[k + 1]] : null;
+    if (isMixed) {
+      // a mixed token only counts as a misread word when it sits in running
+      // text: next to a real word, before or after
+      const isWordish = (p) => {
+        if (!p) return false;
+        const a = splitAffixes(p);
+        return /^[A-Za-z][A-Za-z'\u2019]*$/.test(a ? a.core : String(p));
+      };
+      if (!isWordish(prev) && !isWordish(next)) return;
+      const cand = mixedTokenWord(core);
+      if (cand) replace.set(idx, aff.pre + cand + aff.post);
+      return;
+    }
     const single = tok.length === 1;
     if (single && k === 0 && next && /^[A-Z]/.test(next)) { drop.add(idx); return; }
     if (single && k === words.length - 1 && prev && /[.,!?:;]$/.test(prev)) { drop.add(idx); return; }
