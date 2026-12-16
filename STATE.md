@@ -5,7 +5,7 @@ Handoff note for the next agent. Facts only.
 ## Current build
 
 - Live: https://ryadlagdim.github.io/manga-arabic-translator/ - `index.html` in this repo, single file, no build step.
-- Version in the page: `v45.20261216.1635` (269,931 bytes, sha256 `b5ee3b919b99d3ab10679fd5841b75537d4c02003c430e1f6c7de732e2f6a854`, commit `cb0a07b`). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
+- Version in the page: `v47.20261216.1732` (274,575 bytes, sha256 `3e1a009641f6ef77c8ecd571f2981c632dc401b59ccf9c11fb03e96bb4de82a9`, commit `a11d5bd`). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
 - THERE IS NO SOURCE TREE IN THIS REPO. Only `index.html` (the built bundle), `README.md`, `STATE.md`, `.nojekyll`, `worker/worker.js`. Every change is a surgical patch to `index.html` itself.
 - Deploy route that works: the browser (cloud browser, config-c is signed in to GitHub) fetches the live page, applies a list of exact find/replace pairs to that text, checks the result's sha256 against the file built locally, then sets that File on the repo's Upload files page (`input[type=file]`, id `upload-manifest-files-input`) through a DataTransfer, fills `#commit-summary-input` and clicks the "Commit changes" button. A workspace file cannot be pushed into the browser, so never try to upload a locally built file directly. GitHub Pages rebuild has been fast (under a minute) but it can lag, so poll the live sha256 rather than assuming.
 - `worker/worker.js` in this repo is STALE: the deployed Worker also serves `/text` (vision read of one balloon crop) which this copy does not have. The deployed Worker translates into Arabic only.
@@ -31,6 +31,8 @@ Handoff note for the next agent. Facts only.
 | v43 | f2789e31 | the fit test also requires the fitted type to fit inside the clip, not only the block box. Built, never committed on its own. |
 | v44 | 0d4778f1 | French option disabled and labelled, so a broken French could not be reached (commit `eae8470`, carries v43 too) |
 | v45 | b5ee3b91 | a block whose box cannot be cleared is left in English; a translation the paper cuts below half is refused; finder preloads at app open; model kept in the browser; "French (soon)"; a stored French choice falls back to Arabic (commit `cb0a07b`) |
+| v46 | 513b85fb | **fixes a v45 regression**: v45's guard tested whether eraseLetteringBox painted anything, but on a normal balloon the paper mask already covers the lettering so there is nothing to paint - it refused 43 of 79 blocks on Solo Leveling ch1. Replaced by a paper-coverage test (refuse when the paper covers under 30 % of the block's ink). 72 of 80 blocks drawn, 90 %, against 94 % in the v44 era (commit `8ea378d`) |
+| v47 | 3e1a0096 | keeps the exact record of what the erase whitened: per block the mask itself as a PNG, its box, the paper region's box, the paper count, source and translated text, and the blocks kept in English with their reason. Persisted with the page cache, read-only accessors `__eraseRecord` / `__eraseSummary`, nothing in the paint path reads it (commit `a11d5bd`) |
 
 v37 was built and never committed; its change is part of v38.
 
@@ -46,6 +48,23 @@ Measured with `window.__dbgMask` / `window.__dbgDraw` on the live v44 page, bloc
 - Proof it erased nothing: dark pixels inside the block's box were 3,740 before the paint and 3,795 after. After v45 the same measurement is 3,740 and 3,740.
 
 v43's clip-aware fit test could not catch it, because the clip it tested against was that same tiny pocket.
+
+## Counting rule, learned the hard way
+
+`window.__ovStats` accumulates across repaints of the same page, so a chapter painted twice reports twice the blocks. Every chapter number in this file must be taken with `__ovStats` reset before each page's paint, or from the v47 erase record (one entry per block per paint). The v46 report of "150 of 164" was inflated this way; the honest figure is 72 of 80.
+
+`importFromUrl` does not replace the page list synchronously. After clicking Import, wait until `S.pages[0].id` changes, then wait for `S.pages.length` to stop changing, then stop the queue. Picking `S.pages[4]` straight after the click reads the previous chapter - that mistake cost three runs and produced one wrong claim about an "unstable mask" that was two different pages.
+
+## Placement, measured on the live build (v47)
+
+Method: for every block the paint whitened, read the finished overlay canvas inside that balloon's box and measure the Arabic ink - bounding box, margins, height relative to the box, ink fill. All figures are fractions of the balloon box.
+
+| chapter | pages | drawn blocks | horizontal offset (mean / sd) | vertical offset | height / box (mean, sd, p10-p90) | margins L / R / T / B |
+| --- | --- | --- | --- | --- | --- | --- |
+| Solo Leveling ch1 | 63 | 72 | -0.001 / 0.015 | -0.012 / 0.025 | 0.585, 0.152, 0.336-0.747 | 9.6 / 9.9 / 19.5 / 21.9 % |
+| Tower of God ep2 | 52 | 15 | -0.007 / 0.018 | -0.017 / 0.019 | 0.300, 0.137, 0.138-0.539 | 26.3 / 27.8 / 33.3 / 36.7 % |
+
+Centring is stable across both chapters; size and margins differ by about a factor of two between them, with as much spread inside each chapter as between them. That is what the user reports as "la place n'est pas stable pour tous les chapitres". Not measured yet: line spacing, and the correlation with balloon shape. A third chapter is still needed (Solo Leveling ch2 import failed twice: 2 pages, no blocks).
 
 ## Design decisions, argued and settled with the user
 
@@ -88,6 +107,9 @@ Earlier builds on the same chapters: webtoon v25 6 pages with English, v27 14, v
 - The remaining Solo Leveling leaks (erase coverage) are unfixed and counted by the audit.
 - The audit is not language-aware: French ink is lettering-shaped, so a French run inflates the leak count. Make it language-aware, or suppress the leak count for non-Arabic runs and say so. Do not report a number that is known to be wrong.
 - The black-and-white chapter from MangaDex has not been run. It is the honest test of the polarity fix (light lettering on dark paper) and it is a row of the design checklist table.
+- Placement stability across chapters is the user's live complaint and is measured, not fixed (see the table above).
+- The paint-on-art defect on Tower of God page 5 is still open. Paper coverage does not separate it (0.434, inside the Solo Leveling 0.35-1.00 range), and interior-versus-edge did not separate on the numbers available (uncovered ink deeper than 8 px inside the mask box: median 0.64, p90 0.78 over 79 Solo Leveling blocks); the splash's own interior figure is still missing.
+- The v47 erase record exists and nothing reads it. Whether it is for restoring the original, or for avoiding a second erase on a re-read, is an open question to the user; do not give it behaviour until that is answered, and do not call it machine learning.
 - The per-series glossary exists in code (`loadGlossary`/`saveGlossary`/`glossaryMark`/`glossaryUnmark`, a Names panel in Settings) but has never been verified end to end.
 - PDF export is verified (v29): 63 pages, reading order, 4.9 MB, opened and inspected.
 - The phone-width render check (`tools cloud_browser set-viewport --preset mobile`, 390 x 844) works and was used on v45: settings lay out correctly and the French option reads "French (soon)" and is disabled.
