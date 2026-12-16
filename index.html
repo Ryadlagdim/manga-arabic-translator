@@ -570,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v34.20261216.1419';
+    var BUILD = 'v35.20261216.1425';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -2620,7 +2620,9 @@ async function recognizeThorough(worker, source, { targetWidth = 1500, onStage, 
       await setPsm(worker, 3);
     } catch (e) {
       console.warn('[detect] model pass skipped', e.message);
-      if (/longer than 6 s|runtime|model/.test(String(e.message))) markDetectorDown();
+      // only the failures that mean the finder itself is broken; a page error
+      // that merely mentions the word "model" used to condemn the session
+      if (/detector runtime missing|could not load the detector runtime|detector model |detector returned unexpected outputs/i.test(String(e.message))) markDetectorDown();
     }
   }
 
