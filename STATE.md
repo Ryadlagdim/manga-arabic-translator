@@ -5,7 +5,7 @@ Handoff note for the next agent. Facts only.
 ## Current build
 
 - Live: https://ryadlagdim.github.io/manga-arabic-translator/ - `index.html` in this repo, single file, no build step.
-- Version in the page: `v48.20261216.1841` (276,485 bytes, sha256 `da60b2f46ed32c0c83f3cbd8bc1847b1d592de9af7899cff9479504f0393214d`, commit `6e96ed4`). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
+- Version in the page: `v49.20261216.1944` (sha256 `c2d9face8e57997719f11245d99d7f0a0b55ab3b96c48c64eb81dc3498e9968f`, commit `07fde55`). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
 - THERE IS NO SOURCE TREE IN THIS REPO. Only `index.html` (the built bundle), `README.md`, `STATE.md`, `.nojekyll`, `worker/worker.js`. Every change is a surgical patch to `index.html` itself.
 - Deploy route that works: the browser (cloud browser, config-c is signed in to GitHub) fetches the live page, applies a list of exact find/replace pairs to that text, checks the result's sha256 against the file built locally, then sets that File on the repo's Upload files page (`input[type=file]`, id `upload-manifest-files-input`) through a DataTransfer, fills `#commit-summary-input` and clicks the "Commit changes" button. A workspace file cannot be pushed into the browser, so never try to upload a locally built file directly. GitHub Pages rebuild has been fast (under a minute) but it can lag, so poll the live sha256 rather than assuming.
 - `worker/worker.js` in this repo is STALE: the deployed Worker also serves `/text` (vision read of one balloon crop) which this copy does not have. The deployed Worker translates into Arabic only.
@@ -32,6 +32,7 @@ Handoff note for the next agent. Facts only.
 | v44 | 0d4778f1 | French option disabled and labelled, so a broken French could not be reached (commit `eae8470`, carries v43 too) |
 | v45 | b5ee3b91 | a block whose box cannot be cleared is left in English; a translation the paper cuts below half is refused; finder preloads at app open; model kept in the browser; "French (soon)"; a stored French choice falls back to Arabic (commit `cb0a07b`) |
 | v46 | 513b85fb | **fixes a v45 regression**: v45's guard tested whether eraseLetteringBox painted anything, but on a normal balloon the paper mask already covers the lettering so there is nothing to paint - it refused 43 of 79 blocks on Solo Leveling ch1. Replaced by a paper-coverage test (refuse when the paper covers under 30 % of the block's ink). 72 of 80 blocks drawn, 90 %, against 94 % in the v44 era (commit `8ea378d`) |
+| v49 | c2d9face | repairs the reader's digit misreads before translation (a digit token between two words becomes the word the OCR confusions spell, 15 -> IS; a single stray digit at a line start or after a full stop is dropped; a real number is left alone) and refuses a block whose type reaches within 2 px of the paper edge on more than 5 % of its ink. Fresh-reading chapter: 65 of 80 drawn, 0 refused by the new outline guard, digit-carrying drawn blocks 12 -> 3 (commit `07fde55`) |
 | v48 | da60b2f4 | sizes the type towards 0.55 of the balloon box, capped at 1.6x the fitted size, falling back to the fitted size on overflow. Measured: Solo Leveling ch1 type height 0.585 -> 0.607, its one-line bucket 0.356 -> 0.394; Tower of God ep2 0.300 -> 0.357, margins about 5 points smaller; drawn count unchanged at 72 of 80. **The lever does not work**: see the width-bound finding below (commit `6e96ed4`) |
 | v47 | 3e1a0096 | keeps the exact record of what the erase whitened: per block the mask itself as a PNG, its box, the paper region's box, the paper count, source and translated text, and the blocks kept in English with their reason. Persisted with the page cache, read-only accessors `__eraseRecord` / `__eraseSummary`, nothing in the paint path reads it (commit `a11d5bd`) |
 
@@ -49,6 +50,14 @@ Measured with `window.__dbgMask` / `window.__dbgDraw` on the live v44 page, bloc
 - Proof it erased nothing: dark pixels inside the block's box were 3,740 before the paint and 3,795 after. After v45 the same measurement is 3,740 and 3,740.
 
 v43's clip-aware fit test could not catch it, because the clip it tested against was that same tiny pocket.
+
+## Fresh reading is the baseline (16/12 evening)
+
+Two consecutive fresh readings of Solo Leveling ch1 - cache cleared and blocks reset before each - are identical block for block: 80 blocks, 65 drawn, 15 kept (6 "the paper does not cover this text", 7 "translation too small for the box", 2 "not translated"), same source strings, same pages. The reader is deterministic.
+
+**65 of 80 is the reference number.** Every earlier figure in this file - 72 of 80, 74 of 79, the 90 % and 94 % shares - was measured by repainting blocks that came from the page cache, produced by an earlier pipeline run. Those numbers are cache-flattered and must not be quoted again.
+
+Five of the seven "translation too small" blocks are long English sentences whose Arabic came back much shorter than the balloon, and several of their sources look truncated at the block edge ("...HIT THE J", "...I A", "em we ea COUNT ON SONG"). Truncated sources are an open suspicion, not a measured defect: count how many of the 80 blocks end mid-word or mid-sentence before claiming anything.
 
 ## Counting rule, learned the hard way
 
