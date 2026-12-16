@@ -544,6 +544,23 @@ button.secondary.wide{width:100%; margin-top:8px}
 .build { font-size: 11px; letter-spacing: .02em; opacity: .55; align-self: center; font-variant-numeric: tabular-nums; }
 .newbuild { position: fixed; top: 0; left: 0; right: 0; z-index: 60; padding: 8px 12px; text-align: center;
   font-size: 13px; background: #1f6feb; color: #fff; }
+
+
+/* a page being translated says so: a soft sweep over its own art, and a hairline
+   that fills as it goes. Nothing is drawn on top of the finished page. */
+.reader-pages .rpage.working::after{
+  content:''; position:absolute; inset:0; pointer-events:none; z-index:1;
+  background:linear-gradient(100deg, rgba(255,255,255,0) 20%, rgba(255,255,255,.16) 42%, rgba(255,255,255,.28) 50%, rgba(255,255,255,.16) 58%, rgba(255,255,255,0) 80%);
+  background-size:220% 100%;
+  animation: pageSweep 1.5s linear infinite;
+}
+@keyframes pageSweep{ from{background-position:120% 0} to{background-position:-120% 0} }
+.reader-pages .rpage.working .rbar{ height:3px; opacity:1 }
+.reader-pages .rpage.working .rbar i{ background:linear-gradient(90deg, #e5484d, #ff8a4c) }
+
+/* how far the chapter has got, in the reader's own bar */
+.rprog{ display:inline-block; margin-left:6px; font-size:11px; font-variant-numeric:tabular-nums;
+  color:var(--muted); background:rgba(127,127,127,.14); border-radius:999px; padding:1px 7px; }
 </style>
 </head>
 <body>
@@ -553,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v23.20261216.0518';
+    var BUILD = 'v25.20261216.1005';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -716,7 +733,7 @@ button.secondary.wide{width:100%; margin-top:8px}
 <div id="reader" class="reader" hidden>
   <div class="rtop">
     <button id="readerClose" class="icon-btn" type="button" aria-label="Back to pages">‹</button>
-    <div class="rtitle"><b id="readerTitle">Chapter</b></div>
+    <div class="rtitle"><b id="readerTitle">Chapter</b><span id="readerProgress" class="rprog" hidden></span></div>
     <button id="readerMore" class="icon-btn" type="button" aria-label="Reading options" aria-expanded="false" aria-controls="readerMenu">⋯</button>
   </div>
   <div class="rmenu" id="readerMenu" hidden>
@@ -2805,15 +2822,15 @@ async function translateAll(texts, opts = {}) {
 // same page in the same chapter is never read twice. Nothing leaves the device
 // and nothing is written unless a page has actually been translated.
 
-const DB_NAME = 'manga-ar-v23';
-const OLD_DB = 'manga-ar-v22';
+const DB_NAME = 'manga-ar-v25';
+const OLD_DB = 'manga-ar-v24';
 const DB_VERSION = 1;
 const STORE = 'pages';
 // Bumped whenever the translation pipeline changes in a way that makes older
 // stored pages wrong. A stored page from an older pipeline is not a cache hit,
 // it is a stale answer that makes every fix look broken on his phone, so the
 // version is part of the key and a mismatch wipes the store.
-const CACHE_VERSION = 23;
+const CACHE_VERSION = 25;
 const VERSION_KEY = '__v';
 
 let dbPromise = null;
@@ -3095,7 +3112,7 @@ function init() {
     'reader', 'readerPages', 'readerCount', 'readerClose', 'readerTop', 'readerBar',
     'readerToggle', 'readerMenu', 'readerTitle', 'readerZip', 'readerSettings',
     'readerTheme', 'readerPdf', 'readerGlossary', 'glossary', 'glossaryList', 'glossaryAdd', 'glossaryClose', 'resumeBtn',
-    'readerFit', 'readerZoomIn', 'readerZoomOut', 'readerZoom', 'readerOrder', 'readerFs', 'readerStatus', 'readerAll', 'readerPrev', 'readerNext', 'readerMore', 'readerCache', 'editor', 'edTitle', 'edSub', 'edCanvas', 'edOverlay', 'edList', 'edClose',
+    'readerProgress', 'readerFit', 'readerZoomIn', 'readerZoomOut', 'readerZoom', 'readerOrder', 'readerFs', 'readerStatus', 'readerAll', 'readerPrev', 'readerNext', 'readerMore', 'readerCache', 'editor', 'edTitle', 'edSub', 'edCanvas', 'edOverlay', 'edList', 'edClose',
     'edAddBtn', 'edDl', 'edStage', 'edInner', 'edHint'];
   for (const id of ids) dom[id] = document.getElementById(id);
 
@@ -4074,6 +4091,45 @@ function paintOverlay(page, canvas, bitmap) {
     if (inkCount(tc, fitBox) < 12) { st.noText += 1; continue; }
     ctx.drawImage(mask.canvas, Math.round(box.x), Math.round(box.y));
     ctx.drawImage(text, 0, 0);
+    // audit, for the report only: does any of the original lettering survive
+    // outside what the fill covered? Dark pixels of the source inside the text
+    // box whose place on the overlay is not opaque are English still showing.
+    try {
+      const ax0 = Math.max(0, Math.floor(b.bbox.x0) - 2);
+      const ay0 = Math.max(0, Math.floor(b.bbox.y0) - 2);
+      const ax1 = Math.min(bitmap.width, Math.ceil(b.bbox.x1) + 2);
+      const ay1 = Math.min(bitmap.height, Math.ceil(b.bbox.y1) + 2);
+      const aw = ax1 - ax0;
+      const ah = ay1 - ay0;
+      if (aw > 6 && ah > 6) {
+        const probe2 = document.createElement('canvas');
+        probe2.width = aw;
+        probe2.height = ah;
+        const p2 = probe2.getContext('2d', { willReadFrequently: true });
+        p2.drawImage(bitmap, ax0, ay0, aw, ah, 0, 0, aw, ah);
+        const sd = p2.getImageData(0, 0, aw, ah).data;
+        const od = ctx.getImageData(ax0, ay0, aw, ah).data;
+        // only lettering that sat on the balloon's own paper counts: artwork
+        // inside the same box was never meant to be erased
+        const mc = document.createElement('canvas');
+        mc.width = aw;
+        mc.height = ah;
+        const mx = mc.getContext('2d', { willReadFrequently: true });
+        mx.drawImage(mask.canvas, Math.round(box.x) - ax0, Math.round(box.y) - ay0);
+        const md = mx.getImageData(0, 0, aw, ah).data;
+        let dark = 0;
+        let leak = 0;
+        for (let q = 0; q < sd.length; q += 4) {
+          if (md[q + 3] < 8) continue;
+          const lum = 0.299 * sd[q] + 0.587 * sd[q + 1] + 0.114 * sd[q + 2];
+          if (lum < 90) { dark += 1; if (od[q + 3] < 250) leak += 1; }
+        }
+        st.leaks = st.leaks || [];
+        if (dark >= 20 && leak > dark * 0.2) {
+          st.leaks.push({ page: page.id, text: String(b.srcText || '').slice(0, 40), dark, leak });
+        }
+      }
+    } catch { /* the audit must never break a paint */ }
     painted.push(box);
     st.drawn += 1;
     pg.drawn += 1;
@@ -4386,6 +4442,22 @@ async function processPage(page, { useModel = true } = {}) {
   if (settings.vision !== false && settings.proxy && balloonBoxes.length && page.bitmap && !S.stop) {
     try {
       const pageKey = page.cacheKey || page.id;
+      // A balloon the reader only managed a scrap of ("EVERYONE/", "JINWOO/",
+      // "SO EASY,") is the balloon that ends up half translated: the scrap is
+      // what keeps it out of the vision pass, and the scrap is also what the
+      // paint stage refuses. A short reading is a weak reading, so its balloon
+      // goes to the model like an unread one, and the model's answer replaces
+      // the scrap only when it says more than the scrap did.
+      const weakBlock = (x) => blocks.find((b) => {
+        const cx = (b.bbox.x0 + b.bbox.x1) / 2;
+        const cy = (b.bbox.y0 + b.bbox.y1) / 2;
+        if (!(cx > x.x && cx < x.x + x.w && cy > x.y && cy < x.y + x.h)) return null;
+        const t = String(b.srcText || '').trim();
+        const words = t.split(/\s+/).filter(Boolean);
+        const letters = (t.match(/[A-Za-z]/g) || []).length;
+        if (words.length > 2 || letters > 12) return null;
+        return (letters <= 8 || /[^A-Za-z0-9 .,!?'"-]/.test(t)) ? b : null;
+      }) || null;
       const hasBlock = (x) => blocks.some((b) => {
         const cx = (b.bbox.x0 + b.bbox.x1) / 2;
         const cy = (b.bbox.y0 + b.bbox.y1) / 2;
@@ -4407,53 +4479,83 @@ async function processPage(page, { useModel = true } = {}) {
       // reading the gate refused keeps its English, because the model would read
       // the same bright patch of drawing and we would be painting on the artwork
       const unread = balloonBoxes
-        .filter((x) => x.w >= 18 && x.h >= 12 && bigEnough(x) && !hasBlock(x))
+        .filter((x) => x.w >= 18 && x.h >= 12 && bigEnough(x) && (!hasBlock(x) || weakBlock(x)))
         .slice(0, 15);
       const added = [];
-      for (let i = 0; i < unread.length; i += 1) {
-        if (S.stop) break;
-        const box = unread[i];
-        const key = `${VISION_BUILD}|${pageKey}|${Math.round(box.x)},${Math.round(box.y)},${Math.round(box.w)},${Math.round(box.h)}`;
-        let hit = visionCacheGet(key);
-        if (hit === undefined) {
-          page.stage = `Reading ${i + 1} of ${unread.length} unread balloons`;
-          updateCard(page);
-          let answer = await visionReadOne(settings.proxy, page.bitmap, box);
-          // a refusal or a comment about the picture is asked again once, on a
-          // tighter crop of the same balloon; only then is it taken as final
-          if (answer.retry) {
-            const tight = visionInsetBox(box, 0.12);
-            if (tight.w >= 16 && tight.h >= 12) {
-              page.stage = `Reading ${i + 1} of ${unread.length} unread balloons again`;
-              updateCard(page);
-              answer = await visionReadOne(settings.proxy, page.bitmap, tight, { strict: true });
-            }
-          } else if (answer.text) {
-            // the same crop is read twice: two answers that agree are taken, a
-            // refusal against a reading, or two different inventions, are not.
-            // That balloon then gets one final attempt on a tighter crop, and if
-            // that disagrees too it stays in English rather than risk nonsense
-            const again = await visionReadOne(settings.proxy, page.bitmap, box);
-            const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-            if (!again.text || norm(again.text) !== norm(answer.text)) {
-              const tight = visionInsetBox(box, 0.12);
-              page.stage = `Reading ${i + 1} of ${unread.length} unread balloons again`;
-              updateCard(page);
-              const third = tight.w >= 16 && tight.h >= 12
-                ? await visionReadOne(settings.proxy, page.bitmap, tight, { strict: true })
-                : { text: null };
-              answer = { text: third.text || null };
-            }
-          }
-          hit = answer.text || null;
-          visionCacheSet(key, hit);
+      // The balloons of one page are independent, so they are asked at the same
+      // time instead of one after another: a page with six unread balloons used
+      // to be twelve round trips in series. The agreement guard is kept, but its
+      // two asks run side by side, and only a disagreement pays for the third.
+      const askBalloon = async (box, key) => {
+        const cached = visionCacheGet(key);
+        if (cached !== undefined) return cached;
+        const first = await visionReadOne(settings.proxy, page.bitmap, box);
+        if (first.retry) {
+          const tight = visionInsetBox(box, 0.12);
+          const second = tight.w >= 16 && tight.h >= 12
+            ? await visionReadOne(settings.proxy, page.bitmap, tight, { strict: true })
+            : { text: null };
+          return second.text || null;
         }
-        if (hit) added.push({ box, text: hit });
+        if (!first.text) return null;
+        const again = await visionReadOne(settings.proxy, page.bitmap, box);
+        const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        if (again.text && norm(again.text) === norm(first.text)) return first.text;
+        const tight = visionInsetBox(box, 0.12);
+        if (tight.w < 16 || tight.h < 12) return null;
+        const third = await visionReadOne(settings.proxy, page.bitmap, tight, { strict: true });
+        return third.text || null;
+      };
+      const jobs = unread.map((box) => ({
+        box,
+        key: `${VISION_BUILD}|${pageKey}|${Math.round(box.x)},${Math.round(box.y)},${Math.round(box.w)},${Math.round(box.h)}`,
+      }));
+      let finished = 0;
+      const total = jobs.length;
+      const runOne = async (job) => {
+        if (S.stop) return null;
+        try {
+          const hit = await askBalloon(job.box, job.key);
+          visionCacheSet(job.key, hit);
+          return hit;
+        } finally {
+          finished += 1;
+          page.stage = `Reading balloons ${finished} of ${total}`;
+          updateCard(page);
+        }
+      };
+      // three balloons at a time: fast enough to feel immediate, small enough
+      // that a phone is not asked to hold a dozen images at once
+      const results = new Array(jobs.length).fill(null);
+      const LANES = Math.min(3, jobs.length);
+      let cursor = 0;
+      await Promise.all(Array.from({ length: LANES }, async () => {
+        while (cursor < jobs.length) {
+          const at = cursor;
+          cursor += 1;
+          results[at] = await runOne(jobs[at]);
+        }
+      }));
+      for (let i = 0; i < jobs.length; i += 1) {
+        if (results[i]) added.push({ box: jobs[i].box, text: results[i] });
       }
       // nothing is applied unless every call of this page came back: a page is
       // never half read, so a Worker that dies mid-page leaves the page exactly
       // as the local reader made it
       for (const a of added) {
+        // the model's reading replaces the scrap it was asked about, but only
+        // when it says more than the scrap did
+        const weak = weakBlock(a.box);
+        if (weak) {
+          const w = String(weak.srcText || '').trim().split(/\s+/).filter(Boolean).length;
+          const n = String(a.text || '').trim().split(/\s+/).filter(Boolean).length;
+          if (n > w) {
+            const at = blocks.indexOf(weak);
+            if (at >= 0) blocks.splice(at, 1);
+          } else {
+            continue;
+          }
+        }
         blocks.push({
           srcText: a.text,
           text: a.text,
@@ -4910,7 +5012,7 @@ function readerAtEnd(dir) {
 // waiting for every panel. Two pages are processed at a time at most.
 const R = {
   zoom: 1, fit: 'width', order: 'rtl', pages: [], current: 1,
-  obs: null, queue: [], active: 0, concurrency: 1, visible: new Set(),
+  obs: null, queue: [], active: 0, concurrency: 2, visible: new Set(),
   win: { start: -1, end: -1 }, metrics: null, raf: 0, onScroll: null, auto: true, pendingIndex: 0,
 };
 
@@ -5496,7 +5598,14 @@ function updateReaderStatus() {
   const waiting = R.active + R.queue.length;
   const busy = R.pages.find((p) => p.busy);
   const which = busy ? ` \u00b7 page ${R.pages.indexOf(busy) + 1}` : '';
-  dom.readerStatus.textContent = `${done} / ${n} translated${waiting ? ` \u00b7 ${waiting} queued${which}` : ''}`;
+  dom.readerStatus.textContent = `${done} / ${n} pages processed${waiting ? ` \u00b7 ${waiting} queued${which}` : ''}`;
+  // the counter counts pages the pipeline has finished, which is not the same
+  // as pages with no English left: a balloon the model could not read keeps its
+  // English, so the label says processed, never translated
+  if (dom.readerProgress) {
+    dom.readerProgress.hidden = false;
+    dom.readerProgress.textContent = `${done} / ${n}`;
+  }
 }
 
 function translateAllReader() {
