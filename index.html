@@ -570,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v32.20261216.1410';
+    var BUILD = 'v33.20261216.1414';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -1622,7 +1622,9 @@ async function getDetector({ onStatus } = {}) {
   };
   sessionPromise = (async () => {
     try {
-      return await loadOnce();
+      const found = await loadOnce();
+      document.getElementById('weakReader')?.remove();
+      return found;
     } catch (first) {
       // 11 MB on mobile data often dies halfway through the first try, and
       // giving up there costs the whole session: one more attempt, fresh request
@@ -1630,7 +1632,9 @@ async function getDetector({ onStatus } = {}) {
       await sleep(1500);
       document.querySelector(`script[src="${ORT_SCRIPT}"]`)?.remove();
       try {
-        return await loadOnce();
+        const found = await loadOnce();
+        document.getElementById('weakReader')?.remove();
+        return found;
       } catch (e) {
         detectorError = String((e && e.message) || e);
         throw e;
@@ -5597,10 +5601,14 @@ const PAGE_TIMEOUT_MS = 180000;
 // heuristic path runs instead, and the model stays off for the session so no
 // other page pays the same cost.
 const PAGE_BUDGET_MS = 25000;
-const ML = { modelDown: false, hardFails: 0, dead: false };
+const ML = { modelDown: false, hardFails: 0, modelFails: 0, dead: false };
 
 async function runPage(page) {
   if (ML.dead) throw new Error('the text reader could not start on this device');
+  // The finder may have finished loading after an earlier page gave up on it.
+  // If it is ready now, use it: a session must never stay downgraded because of
+  // one page that failed while the download was still in flight.
+  if (ML.modelDown && detectorReady()) ML.modelDown = false;
   let useModel = !ML.modelDown;
   // The balloon finder downloads 11 MB the first time. That cost belongs to the
   // app starting, not to the first page: paying it inside the page's 25 s is
@@ -5620,11 +5628,16 @@ async function runPage(page) {
   try {
     await withTimeout(processPage(page, { useModel }), PAGE_BUDGET_MS, 'translating this page');
     ML.hardFails = 0;
+    ML.modelFails = 0;
     page.path = useModel ? 'model' : 'heuristic';
   } catch (e) {
     const msg = String((e && e.message) || e);
     if (useModel) {
-      ML.modelDown = true;
+      // one page failing on the model path is not proof the finder is broken;
+      // two in a row is. Until then the next page tries it again instead of
+      // silently downgrading the whole session.
+      ML.modelFails = (ML.modelFails || 0) + 1;
+      if (ML.modelFails >= 2) ML.modelDown = true;
       console.warn(`[page] ${page.id} model path failed (${msg}); heuristic only for the rest of this session`);
       // the abandoned attempt still holds the worker, so a retry would wait on a
       // pool that never frees: drop the pool and boot a clean one
