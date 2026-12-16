@@ -570,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v33.20261216.1414';
+    var BUILD = 'v34.20261216.1419';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -1435,7 +1435,7 @@ function layoutBlock(ctx, block, opts) {
     lines = wrapLines(ctx, text, boxW * (opts.mode === 'overflow' ? 1.25 : 1));
   }
 
-  return { size, lines, lineHeight: size * LINE_HEIGHT };
+  return { size, lines, lineHeight: size * LINE_HEIGHT, widths: lines.map((l) => ctx.measureText(l).width) };
 }
 
 function familyOf(font) {
@@ -1476,6 +1476,25 @@ function isLatinSafe(text) {
 function isDrawable(text, isFallback, target) {
   if (isFallback) return false;
   return target === 'fr' ? isLatinSafe(text) : isArabicSafe(text);
+}
+
+/**
+ * A block is either fully replaced or left alone.
+ *
+ * The English it replaces fills its own box; if the Arabic that fits would cover
+ * only a corner of that box, what lands on the page is a fragment of Arabic with
+ * the original lettering still legible around it. That reads as a broken page,
+ * which is worse than leaving the line in English. So the fitted text has to
+ * fill a real part of the box in both directions before anything is erased.
+ */
+function coversBox(layout, bb) {
+  if (!layout || !layout.lines || !layout.lines.length || !bb) return false;
+  const bw = Math.max(1, bb.x1 - bb.x0);
+  const bh = Math.max(1, bb.y1 - bb.y0);
+  const inkW = Math.max(...(layout.widths || layout.lines.map((l) => l.length * layout.size * 0.5)));
+  const inkH = layout.lines.length * layout.lineHeight;
+  const fill = (inkW * inkH) / (bw * bh);
+  return fill >= 0.3 && inkH / bh >= 0.4;
 }
 
 function drawBlock(ctx, block, opts) {
@@ -4239,6 +4258,18 @@ function paintOverlay(page, canvas, bitmap) {
     // the fill is the balloon's own paper, pixel for pixel: no shape is drawn
     const mask = balloonMask(bitmap, box, { allowFull: !b.balloon });
     if (!mask) { st.noMask += 1; pg.english.push({ why: 'no paper under the text', text: String(b.srcText || '').slice(0, 60) }); continue; }
+    // Before anything is erased: would the Arabic really replace this box? A
+    // layout that fills only a corner of it is a fragment on top of the English,
+    // so the English is left untouched instead. This is checked before the fill
+    // because the fill is irreversible.
+    {
+      const pre = layoutBlock(ctx, b, { font: S.settings.font, mode: S.settings.layout, target: targetLang() });
+      if (!coversBox(pre, b.bbox)) {
+        st.fragment = (st.fragment || 0) + 1;
+        pg.english.push({ why: 'translation too small for the box', text: String(b.srcText || '').slice(0, 60) });
+        continue;
+      }
+    }
     // the English is erased to its own box, not to whatever the paper flood
     // recognised: the box the reader gave us is widened by a few pixels and
     // filled with the balloon's own paper, opaque, before anything is drawn.
