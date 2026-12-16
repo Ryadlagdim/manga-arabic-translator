@@ -5,7 +5,7 @@ Handoff note for the next agent. Facts only.
 ## Current build
 
 - Live: https://ryadlagdim.github.io/manga-arabic-translator/ - `index.html` in this repo, single file, no build step.
-- Version in the page: `v47.20261216.1732` (274,575 bytes, sha256 `3e1a009641f6ef77c8ecd571f2981c632dc401b59ccf9c11fb03e96bb4de82a9`, commit `a11d5bd`). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
+- Version in the page: `v48.20261216.1841` (276,485 bytes, sha256 `da60b2f46ed32c0c83f3cbd8bc1847b1d592de9af7899cff9479504f0393214d`, commit `6e96ed4`). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
 - THERE IS NO SOURCE TREE IN THIS REPO. Only `index.html` (the built bundle), `README.md`, `STATE.md`, `.nojekyll`, `worker/worker.js`. Every change is a surgical patch to `index.html` itself.
 - Deploy route that works: the browser (cloud browser, config-c is signed in to GitHub) fetches the live page, applies a list of exact find/replace pairs to that text, checks the result's sha256 against the file built locally, then sets that File on the repo's Upload files page (`input[type=file]`, id `upload-manifest-files-input`) through a DataTransfer, fills `#commit-summary-input` and clicks the "Commit changes" button. A workspace file cannot be pushed into the browser, so never try to upload a locally built file directly. GitHub Pages rebuild has been fast (under a minute) but it can lag, so poll the live sha256 rather than assuming.
 - `worker/worker.js` in this repo is STALE: the deployed Worker also serves `/text` (vision read of one balloon crop) which this copy does not have. The deployed Worker translates into Arabic only.
@@ -32,6 +32,7 @@ Handoff note for the next agent. Facts only.
 | v44 | 0d4778f1 | French option disabled and labelled, so a broken French could not be reached (commit `eae8470`, carries v43 too) |
 | v45 | b5ee3b91 | a block whose box cannot be cleared is left in English; a translation the paper cuts below half is refused; finder preloads at app open; model kept in the browser; "French (soon)"; a stored French choice falls back to Arabic (commit `cb0a07b`) |
 | v46 | 513b85fb | **fixes a v45 regression**: v45's guard tested whether eraseLetteringBox painted anything, but on a normal balloon the paper mask already covers the lettering so there is nothing to paint - it refused 43 of 79 blocks on Solo Leveling ch1. Replaced by a paper-coverage test (refuse when the paper covers under 30 % of the block's ink). 72 of 80 blocks drawn, 90 %, against 94 % in the v44 era (commit `8ea378d`) |
+| v48 | da60b2f4 | sizes the type towards 0.55 of the balloon box, capped at 1.6x the fitted size, falling back to the fitted size on overflow. Measured: Solo Leveling ch1 type height 0.585 -> 0.607, its one-line bucket 0.356 -> 0.394; Tower of God ep2 0.300 -> 0.357, margins about 5 points smaller; drawn count unchanged at 72 of 80. **The lever does not work**: see the width-bound finding below (commit `6e96ed4`) |
 | v47 | 3e1a0096 | keeps the exact record of what the erase whitened: per block the mask itself as a PNG, its box, the paper region's box, the paper count, source and translated text, and the blocks kept in English with their reason. Persisted with the page cache, read-only accessors `__eraseRecord` / `__eraseSummary`, nothing in the paint path reads it (commit `a11d5bd`) |
 
 v37 was built and never committed; its change is part of v38.
@@ -65,6 +66,14 @@ Method: for every block the paint whitened, read the finished overlay canvas ins
 | Tower of God ep2 | 52 | 15 | -0.007 / 0.018 | -0.017 / 0.019 | 0.300, 0.137, 0.138-0.539 | 26.3 / 27.8 / 33.3 / 36.7 % |
 
 Centring is stable across both chapters; size and margins differ by about a factor of two between them, with as much spread inside each chapter as between them. That is what the user reports as "la place n'est pas stable pour tous les chapitres". Not measured yet: line spacing, and the correlation with balloon shape. A third chapter is still needed (Solo Leveling ch2 import failed twice: 2 pages, no blocks).
+
+## Three findings from 16/12 evening, measured on v48
+
+**The reader misreads letters as digits, and the translator carries it through.** 12 of 72 drawn blocks on Solo Leveling ch1 carry a digit; 11 have it in the source string ("MY NAME 15 SUNG JINWOO." for "MY NAME IS SUNG JINWOO.", "4 THE NY", "7 IT MUST'VE BEEN COLD", "S50 HERE" for "SO HERE"), 1 has it only in the Arabic (page 33, translator-side insertion). The fix belongs at the reader's output: a digit-only token wedged between letters, or opening a line before a capitalised word, is not a number the page says. Not shipped.
+
+**The balloon does not drive the type size, because the layout ignores the size scale.** One-line block, 116x59 px box, `(REDICE STUDIO) CHUGONG`: `layoutBlock` returns size 14.53, 14.63, 14.24, 14.34, 14.55 px at size scales 1.0, 1.2, 1.4, 1.6, 2.0. The fitted size is pinned by the box and ignores `sizeScale`, which is why v48's 1.6 cap bought so little. Sizing by the balloon needs a change in how `layoutBlock` chooses its size, not a scale applied afterwards.
+
+**Outline clearance, measured properly.** Share of Arabic ink within 2 px of the paper edge, over the 72 drawn blocks: median 0.1 %, p90 0.9 %, worst 2.4 %, none above 10 %. The type does not touch the balloon outline on Solo Leveling ch1. An earlier attempt at this measured distance to the nearest non-ink pixel instead of to the paper boundary and reported 1 px for every block - a broken instrument, discarded.
 
 ## Design decisions, argued and settled with the user
 
