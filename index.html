@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v42.20261216.1517';
+    var BUILD = 'v44.20261216.1523';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -740,7 +740,7 @@ button.secondary.wide{width:100%; margin-top:8px}
       <label for="optTarget">Output language</label>
       <select id="optTarget">
         <option value="ar" selected>Arabic</option>
-        <option value="fr">French</option>
+        <option value="fr" disabled>French (bientôt)</option>
       </select>
       <small>Arabic is drawn right to left in an Arabic font. French keeps the same bubble, laid out left to right.</small>
     </div>
@@ -1544,12 +1544,16 @@ function isDrawable(text, isFallback, target) {
  * which is worse than leaving the line in English. So the fitted text has to
  * fill a real part of the box in both directions before anything is erased.
  */
-function coversBox(layout, bb) {
+function coversBox(layout, bb, clip) {
   if (!layout || !layout.lines || !layout.lines.length || !bb) return false;
   const bw = Math.max(1, bb.x1 - bb.x0);
   const bh = Math.max(1, bb.y1 - bb.y0);
   const inkW = Math.max(...(layout.widths || layout.lines.map((l) => l.length * layout.size * 0.5)));
   const inkH = layout.lines.length * layout.lineHeight;
+  // the text is clipped to the balloon's paper, so it has to fit inside that
+  // clip as well as fill the box: a long French line wrapped to more lines, filled
+  // the box, passed this test and was then cut to two letters by the clip
+  if (clip && clip.w > 2 && clip.h > 2 && (inkW > clip.w * 0.98 || inkH > clip.h * 0.98)) return false;
   const fill = (inkW * inkH) / (bw * bh);
   return fill >= 0.3 && inkH / bh >= 0.4;
 }
@@ -4421,7 +4425,7 @@ function paintOverlay(page, canvas, bitmap) {
     // because the fill is irreversible.
     {
       const pre = layoutBlock(ctx, b, { font: S.settings.font, mode: S.settings.layout, target: targetLang() });
-      if (!coversBox(pre, b.bbox)) {
+      if (!coversBox(pre, b.bbox, b.clip)) {
         st.fragment = (st.fragment || 0) + 1;
         pg.english.push({ why: 'translation too small for the box', text: String(b.srcText || '').slice(0, 60) });
         continue;
