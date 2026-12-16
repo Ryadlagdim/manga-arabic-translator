@@ -570,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v25.20261216.1005';
+    var BUILD = 'v26.20261216.1035';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -2822,15 +2822,15 @@ async function translateAll(texts, opts = {}) {
 // same page in the same chapter is never read twice. Nothing leaves the device
 // and nothing is written unless a page has actually been translated.
 
-const DB_NAME = 'manga-ar-v25';
-const OLD_DB = 'manga-ar-v24';
+const DB_NAME = 'manga-ar-v26';
+const OLD_DB = 'manga-ar-v25';
 const DB_VERSION = 1;
 const STORE = 'pages';
 // Bumped whenever the translation pipeline changes in a way that makes older
 // stored pages wrong. A stored page from an older pipeline is not a cache hit,
 // it is a stale answer that makes every fix look broken on his phone, so the
 // version is part of the key and a mismatch wipes the store.
-const CACHE_VERSION = 25;
+const CACHE_VERSION = 26;
 const VERSION_KEY = '__v';
 
 let dbPromise = null;
@@ -3781,6 +3781,72 @@ function paperColour(bitmap, box) {
 }
 
 /**
+ * Erase the English to its own box. The balloon's paper flood closes the holes
+ * the lettering left, but a glyph that reached past the paper it recognised, or
+ * a letter whose anti-aliased edge is not close enough to the paper colour,
+ * stayed visible around the Arabic. This widens the reader's own text box by a
+ * few pixels and fills it with the balloon's paper colour, opaque. The guard is
+ * the box itself: when the box is mostly drawing rather than paper it is left
+ * alone, because an untouched drawing is worth more than a translation.
+ */
+function eraseLetteringBox(mask, tb, st) {
+  if (!mask || !mask.canvas || !tb) return;
+  const w = mask.canvas.width;
+  const h = mask.canvas.height;
+  const bx = Math.round(mask.box.x0);
+  const by = Math.round(mask.box.y0);
+  const pad = 3;
+  const x0 = Math.max(0, Math.floor(tb.x0) - bx - pad);
+  const y0 = Math.max(0, Math.floor(tb.y0) - by - pad);
+  const x1 = Math.min(w, Math.ceil(tb.x1) - bx + pad);
+  const y1 = Math.min(h, Math.ceil(tb.y1) - by + pad);
+  if (x1 - x0 < 4 || y1 - y0 < 4) return;
+  const ctx = mask.canvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  let pr = 255;
+  let pg = 255;
+  let pb = 255;
+  for (let q = 0; q < d.length; q += 4) {
+    if (d[q + 3] > 250) { pr = d[q]; pg = d[q + 1]; pb = d[q + 2]; break; }
+  }
+  let paper = 0;
+  let total = 0;
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      total += 1;
+      if (d[(y * w + x) * 4 + 3] > 250) paper += 1;
+    }
+  }
+  if (!total || paper / total < 0.45) {
+    if (st) st.eraseSkipped = (st.eraseSkipped || 0) + 1;
+    return;
+  }
+  const isPaper = (x, y) => x >= 0 && y >= 0 && x < w && y < h && d[(y * w + x) * 4 + 3] > 250;
+  let painted = 0;
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      const q = (y * w + x) * 4;
+      if (d[q + 3] > 250) continue;
+      // only a mark that sits inside the paper is a glyph: the balloon's own
+      // outline has the drawing on the other side of it, so it is never touched
+      let around = 0;
+      for (const [dx, dy] of [[-2, 0], [2, 0], [0, -2], [0, 2], [-2, -2], [2, -2], [-2, 2], [2, 2]]) {
+        if (isPaper(x + dx, y + dy)) around += 1;
+      }
+      if (around < 4) continue;
+      d[q] = pr;
+      d[q + 1] = pg;
+      d[q + 2] = pb;
+      d[q + 3] = 255;
+      painted += 1;
+    }
+  }
+  if (painted) ctx.putImageData(img, 0, 0);
+  if (st) st.erased = (st.erased || 0) + painted;
+}
+
+/**
  * The fill mask for one balloon, taken from the source image itself: only the
  * pixels that are this balloon's paper are kept, everything else (art, outline,
  * lettering) is transparent. A rectangle can therefore never be painted over
@@ -4024,13 +4090,37 @@ function paintOverlay(page, canvas, bitmap) {
     // the fill is the balloon's own paper, pixel for pixel: no shape is drawn
     const mask = balloonMask(bitmap, box, { allowFull: !b.balloon });
     if (!mask) { st.noMask += 1; pg.english.push({ why: 'no paper under the text', text: String(b.srcText || '').slice(0, 60) }); continue; }
+    // the English is erased to its own box, not to whatever the paper flood
+    // recognised: the box the reader gave us is widened by a few pixels and
+    // filled with the balloon's own paper, opaque, before anything is drawn.
+    // A box that is mostly drawing is left alone - a translation is worth less
+    // than an untouched drawing.
+    try { eraseLetteringBox(mask, b.bbox, st); } catch { /* the fill must never break a paint */ }
     // the paper has to hold lettering: a bright patch of artwork holds none, so
     // nothing is ever set on the drawing
     {
+      // The lettering test is made where the block says its own text is, not on
+      // the whole balloon. Inside a big manga balloon the letters are a small
+      // part of the box, and the whole-box test refused balloons that plainly
+      // held English - that is what left a page of The Eminence in Shadow in
+      // English while the balloon beside it was translated.
+      const tb = b.bbox;
+      let px0 = mask.box.x0;
+      let py0 = mask.box.y0;
+      let px1 = mask.box.x1;
+      let py1 = mask.box.y1;
+      if (tb && tb.x1 - tb.x0 >= 12 && tb.y1 - tb.y0 >= 10) {
+        px0 = Math.max(px0, Math.floor(tb.x0) - 2);
+        py0 = Math.max(py0, Math.floor(tb.y0) - 2);
+        px1 = Math.min(px1, Math.ceil(tb.x1) + 2);
+        py1 = Math.min(py1, Math.ceil(tb.y1) + 2);
+      }
+      const pw = Math.max(1, Math.round(px1 - px0));
+      const ph = Math.max(1, Math.round(py1 - py0));
       const probe = document.createElement('canvas');
-      probe.width = Math.max(1, Math.round(mask.box.x1 - mask.box.x0));
-      probe.height = Math.max(1, Math.round(mask.box.y1 - mask.box.y0));
-      probe.getContext('2d').drawImage(bitmap, mask.box.x0, mask.box.y0, probe.width, probe.height, 0, 0, probe.width, probe.height);
+      probe.width = pw;
+      probe.height = ph;
+      probe.getContext('2d').drawImage(bitmap, px0, py0, pw, ph, 0, 0, pw, ph);
       // a balloon the model read is a balloon that holds lettering: its box is the
       // whole bubble, so the letters are small inside it and the strict height
       // band rejects a translation we know is right. For a vision block whose
@@ -4091,14 +4181,20 @@ function paintOverlay(page, canvas, bitmap) {
     if (inkCount(tc, fitBox) < 12) { st.noText += 1; continue; }
     ctx.drawImage(mask.canvas, Math.round(box.x), Math.round(box.y));
     ctx.drawImage(text, 0, 0);
-    // audit, for the report only: does any of the original lettering survive
-    // outside what the fill covered? Dark pixels of the source inside the text
-    // box whose place on the overlay is not opaque are English still showing.
+    // Audit, for the report only: does any of the original lettering survive the
+    // fill? The old check looked only inside the mask and only for dark pixels,
+    // so white lettering on coloured art was invisible to it and it reported a
+    // clean run on a page full of English. This one looks where the lettering
+    // was - the block's own text box - and counts lettering of either polarity:
+    // a source pixel that is not the paper colour, sits on paper, has no Arabic
+    // ink over it, and still reads the same in the render is English still
+    // showing.
     try {
-      const ax0 = Math.max(0, Math.floor(b.bbox.x0) - 2);
-      const ay0 = Math.max(0, Math.floor(b.bbox.y0) - 2);
-      const ax1 = Math.min(bitmap.width, Math.ceil(b.bbox.x1) + 2);
-      const ay1 = Math.min(bitmap.height, Math.ceil(b.bbox.y1) + 2);
+      const tb = b.bbox || { x0: box.x, y0: box.y, x1: box.x + box.w, y1: box.y + box.h };
+      const ax0 = Math.max(0, Math.floor(tb.x0) - 3);
+      const ay0 = Math.max(0, Math.floor(tb.y0) - 3);
+      const ax1 = Math.min(bitmap.width, Math.ceil(tb.x1) + 3);
+      const ay1 = Math.min(bitmap.height, Math.ceil(tb.y1) + 3);
       const aw = ax1 - ax0;
       const ah = ay1 - ay0;
       if (aw > 6 && ah > 6) {
@@ -4109,24 +4205,52 @@ function paintOverlay(page, canvas, bitmap) {
         p2.drawImage(bitmap, ax0, ay0, aw, ah, 0, 0, aw, ah);
         const sd = p2.getImageData(0, 0, aw, ah).data;
         const od = ctx.getImageData(ax0, ay0, aw, ah).data;
-        // only lettering that sat on the balloon's own paper counts: artwork
-        // inside the same box was never meant to be erased
-        const mc = document.createElement('canvas');
-        mc.width = aw;
-        mc.height = ah;
-        const mx = mc.getContext('2d', { willReadFrequently: true });
-        mx.drawImage(mask.canvas, Math.round(box.x) - ax0, Math.round(box.y) - ay0);
-        const md = mx.getImageData(0, 0, aw, ah).data;
-        let dark = 0;
-        let leak = 0;
-        for (let q = 0; q < sd.length; q += 4) {
-          if (md[q + 3] < 8) continue;
-          const lum = 0.299 * sd[q] + 0.587 * sd[q + 1] + 0.114 * sd[q + 2];
-          if (lum < 90) { dark += 1; if (od[q + 3] < 250) leak += 1; }
+        const td = tc.getImageData(ax0, ay0, aw, ah).data;
+        // the balloon's paper colour, taken from the fill itself
+        const mctx = mask.canvas.getContext('2d', { willReadFrequently: true });
+        const mimg = mctx.getImageData(0, 0, mask.canvas.width, mask.canvas.height).data;
+        let pr = 255;
+        let pg2 = 255;
+        let pb = 255;
+        for (let q = 0; q < mimg.length; q += 4) {
+          if (mimg[q + 3] > 250) { pr = mimg[q]; pg2 = mimg[q + 1]; pb = mimg[q + 2]; break; }
         }
+        const paperLum = 0.299 * pr + 0.587 * pg2 + 0.114 * pb;
+        const lumAt = (x, y) => {
+          const p = (y * aw + x) * 4;
+          return 0.299 * sd[p] + 0.587 * sd[p + 1] + 0.114 * sd[p + 2];
+        };
+        let lettering = 0;
+        let leak = 0;
+        for (let y = 0; y < ah; y += 1) {
+          for (let x = 0; x < aw; x += 1) {
+            const p = (y * aw + x) * 4;
+            if (Math.abs(lumAt(x, y) - paperLum) <= 45) continue;
+            // lettering sits on paper: count only a pixel with paper beside it,
+            // so a stroke of the drawing is not read as surviving text
+            const xl = x - 3 >= 0 ? x - 3 : x;
+            const xr = x + 3 < aw ? x + 3 : x;
+            const yu = y - 3 >= 0 ? y - 3 : y;
+            const yd = y + 3 < ah ? y + 3 : y;
+            let near = 0;
+            if (Math.abs(lumAt(xl, y) - paperLum) <= 45) near += 1;
+            if (Math.abs(lumAt(xr, y) - paperLum) <= 45) near += 1;
+            if (Math.abs(lumAt(x, yu) - paperLum) <= 45) near += 1;
+            if (Math.abs(lumAt(x, yd) - paperLum) <= 45) near += 1;
+            if (near < 2) continue;
+            lettering += 1;
+            // Arabic ink over the pixel is new lettering, not the old one
+            if (td[p + 3] > 24) continue;
+            const oa = od[p + 3];
+            if (oa < 24) { leak += 1; continue; }
+            const dist = Math.abs(od[p] - sd[p]) + Math.abs(od[p + 1] - sd[p + 1]) + Math.abs(od[p + 2] - sd[p + 2]);
+            if (dist < 45) leak += 1;
+          }
+        }
+        st.audited = (st.audited || 0) + 1;
         st.leaks = st.leaks || [];
-        if (dark >= 20 && leak > dark * 0.2) {
-          st.leaks.push({ page: page.id, text: String(b.srcText || '').slice(0, 40), dark, leak });
+        if (lettering >= 20 && leak > lettering * 0.2) {
+          st.leaks.push({ page: page.id, text: String(b.srcText || '').slice(0, 40), lettering, leak });
         }
       }
     } catch { /* the audit must never break a paint */ }
