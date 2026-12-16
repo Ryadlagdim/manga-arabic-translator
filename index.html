@@ -6,6 +6,19 @@
 <title>Manga Arabic Translator</title>
 <meta name="description" content="Translate manga and manhua pages from English to Arabic in the browser: text is detected, erased from the bubbles, translated and redrawn in place.">
 <meta name="theme-color" content="#0d1014">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Manga Arabic Translator">
+<meta property="og:title" content="Manga Arabic Translator">
+<meta property="og:description" content="English text out, Arabic in the same bubble. Pages are read on your device; the balloons are translated and redrawn in place.">
+<meta property="og:url" content="https://ryadlagdim.github.io/manga-arabic-translator/">
+<meta property="og:image" content="https://ryadlagdim.github.io/manga-arabic-translator/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A manga page with its English balloons redrawn in Arabic">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Manga Arabic Translator">
+<meta name="twitter:description" content="English text out, Arabic in the same bubble, read on your device.">
+<meta name="twitter:image" content="https://ryadlagdim.github.io/manga-arabic-translator/preview.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23e5484d'/%3E%3Ctext x='32' y='46' font-size='40' text-anchor='middle' fill='white' font-family='serif'%3E%D8%B9%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&display=swap" rel="stylesheet">
@@ -24,20 +37,35 @@
   --accent-2:#ff6b6f;
   --ok:#3ecf8e;
   --radius:14px;
-  --shadow:0 18px 40px -24px rgba(0,0,0,.9);
+  --shadow:0 18px 40px -24px rgba(var(--shadow-hue,8,10,14),.9);
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0;padding:0}
 body{
   background:
-    radial-gradient(1200px 600px at 12% -10%, rgba(229,72,77,.10), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, rgba(70,110,255,.08), transparent 55%),
+    radial-gradient(1200px 600px at 12% -10%, rgba(229,72,77,.10) 0%, rgba(229,72,77,.05) 34%, rgba(229,72,77,.02) 52%, transparent 68%),
+    radial-gradient(900px 500px at 100% 0%, rgba(70,110,255,.08) 0%, rgba(70,110,255,.04) 34%, transparent 60%),
     var(--bg);
   color:var(--text);
   font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Inter,Arial,sans-serif;
   -webkit-font-smoothing:antialiased;
   min-height:100vh;
+  min-height:100svh;
+  overflow-x:hidden;
+  max-width:100%;
+}
+/* 17. typographic quotes hang outside the text edge instead of indenting it */
+p{ hanging-punctuation: first last; }
+/* 7. slashed zeros wherever a version, an id or a counter is shown */
+.mono,[data-build],.rpos,.rmenu-val,.reader-bar .count{
+  font-family:var(--font-mono);
+  font-variant-numeric:slashed-zero tabular-nums;
+}
+/* 13. nothing thin and small: the floor is one size, at a real weight */
+small,.small,.foot,.drop-sub,.drop-note,.field small,.side-hint,.import-note,.rmenu-status,.rmenu-val,.rph,.rretry-chip{
+  font-size:max(var(--min-type),0.8125rem);
+  font-weight:450;
 }
 h1,h2,h3{margin:0;font-weight:650;letter-spacing:-.01em}
 p{margin:0}
@@ -47,7 +75,7 @@ button,input,select{font:inherit;color:inherit}
 /* ---------- top bar ---------- */
 .topbar{
   display:flex;align-items:center;justify-content:space-between;gap:20px;
-  padding:22px clamp(16px,4vw,44px);
+  padding:22px var(--gutter);
   border-bottom:1px solid var(--line);
   background:linear-gradient(180deg,rgba(12,14,18,.9),rgba(12,14,18,.55));
   backdrop-filter:blur(8px);
@@ -68,7 +96,7 @@ button,input,select{font:inherit;color:inherit}
 .primary,.ghost{
   border-radius:10px;border:1px solid transparent;padding:9px 15px;cursor:pointer;
   font-size:14px;font-weight:550;text-decoration:none;display:inline-flex;align-items:center;gap:7px;
-  transition:background .15s,border-color .15s,transform .08s,opacity .15s;
+  transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease),transform var(--dur-fast) var(--ease),opacity var(--dur) var(--ease);
   white-space:nowrap;
 }
 .primary{background:var(--accent);color:#fff;box-shadow:0 10px 22px -14px rgba(229,72,77,.95)}
@@ -78,7 +106,12 @@ button,input,select{font:inherit;color:inherit}
 .ghost:hover{background:rgba(255,255,255,.08)}
 .ghost.danger:hover{border-color:var(--accent);color:var(--accent-2)}
 button:disabled{opacity:.45;cursor:not-allowed}
-button:focus-visible,select:focus-visible,input:focus-visible,.drop:focus-visible{outline:2px solid var(--accent-2);outline-offset:2px}
+/* 11. the focus ring is styled, never removed; 9. selection is unmistakable */
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,.drop:focus-visible,.rpage:focus-visible{
+  outline:3px solid var(--accent-2); outline-offset:2px; border-radius:var(--radius-sm);
+}
+::selection{background:var(--accent); color:#fff}
+button[aria-pressed="true"]{box-shadow:inset 0 0 0 2px var(--accent-2)}
 
 /* ---------- layout ---------- */
 main{padding:clamp(18px,3.4vw,40px) clamp(16px,4vw,44px) 60px;max-width:1500px;margin:0 auto}
@@ -211,7 +244,7 @@ main{padding:clamp(18px,3.4vw,40px) clamp(16px,4vw,44px) 60px;max-width:1500px;m
 .toast{
   position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);opacity:0;pointer-events:none;
   background:#1d2430;border:1px solid var(--line-2);color:var(--text);padding:10px 16px;border-radius:11px;
-  font-size:13.5px;z-index:90;transition:opacity .2s,transform .2s;max-width:90vw;
+  font-size:13.5px;z-index:90;transition:opacity var(--dur) var(--ease),transform var(--dur) var(--ease);max-width:90vw;
 pointer-events:none;}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 
@@ -252,14 +285,14 @@ pointer-events:none;}
   box-shadow:none;background:#000;vertical-align:top;
 }
 .reader.fit-height .reader-pages{display:flex;flex-direction:column;align-items:center}
-.reader.fit-height .reader-pages img{width:auto;height:100vh;max-width:100%}
+.reader.fit-height .reader-pages img{width:auto;height:100vh;height:100svh;max-width:100%}
 .reader .reader-empty{color:var(--muted);padding:40px;text-align:center}
 
 /* translate-on-demand reader pages */
 .reader-pages .rpage{position:relative;display:block;margin:0;padding:0;line-height:0;background:#000}
 .reader-pages .rpage img{display:block;width:100%;height:auto;margin:0;padding:0;border:0;border-radius:0}
 .reader.fit-height .rpage{width:100%}
-.reader.fit-height .rpage img{width:auto;height:100vh;max-width:100%;margin:0 auto}
+.reader.fit-height .rpage img{width:auto;height:100vh;height:100svh;max-width:100%;margin:0 auto}
 .rph{
   position:absolute;top:10px;right:10px;z-index:1;pointer-events:none;
   font:600 12px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.01em;color:#f1f5f9;
@@ -332,7 +365,7 @@ pointer-events:none;}
   .stage{flex:1 1 auto;min-height:0}
   .side{
     flex:0 0 auto;max-height:46vh;border-left:0;border-top:1px solid var(--line);
-    border-radius:14px 14px 0 0;box-shadow:0 -12px 30px rgba(0,0,0,.45);
+    border-radius:14px 14px 0 0;box-shadow:0 -12px 30px rgba(var(--shadow-hue),.45);
   }
   .side::before{
     content:"";display:block;width:44px;height:4px;border-radius:2px;background:#334155;
@@ -389,14 +422,32 @@ pointer-events:none;}
   --sp:12px;
   --t1:17px;
   --t2:14px;
-  --t3:12px;
+  --t3:13px;
   --bar:56px;
+  /* one spacing unit, one radius, one duration: nothing is a one-off */
+  --sp-1:6px;
+  --sp-2:12px;
+  --sp-3:20px;
+  --sp-4:32px;
+  --radius-sm:8px;
+  --gutter:clamp(16px,4vw,40px);
+  --dur:180ms;
+  --dur-fast:120ms;
+  --ease:cubic-bezier(.4,0,.2,1);
+  /* every grey is this one hue: 220, cool, never a warm grey beside it */
+  --shadow-hue:8,10,14;
+  --shadow-1:0 18px 40px -24px rgba(var(--shadow-hue),.75);
+  --shadow-2:0 18px 40px rgba(var(--shadow-hue),.45);
+  --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,"Roboto Mono",monospace;
+  --min-type:13px;
 }
 
 /* --- buttons: one shape, three weights --- */
 button, .linkbtn{
   font:inherit; font-size:var(--t2); border-radius:var(--radius);
   border:1px solid transparent; cursor:pointer; min-height:44px;
+  /* 5. a label is one line, in French too: the grid wraps instead */
+  white-space:nowrap;
 }
 button.primary, button.secondary, button.ghost{
   padding:0 18px; font-weight:600;
@@ -420,11 +471,11 @@ button:disabled{opacity:.42; cursor:default}
 .drop-note{font-size:var(--t3); color:var(--ink-2); opacity:.75}
 
 /* --- reader: one top bar, one bottom bar, everything else in the menu --- */
-.reader{position:fixed; inset:0; z-index:60; display:flex; flex-direction:column; background:#000; overflow:hidden}
+.reader{position:fixed; inset:0; height:100vh; height:100svh; z-index:60; display:flex; flex-direction:column; background:#000; overflow:hidden}
 .rtop, .rbot{
   display:flex; align-items:center; gap:8px; min-height:var(--bar);
   padding:0 8px; background:rgba(10,12,16,.96);
-  transition:transform .18s ease; flex:none;
+  transition:transform var(--dur) var(--ease); flex:none;
 }
 .rtop{border-bottom:1px solid var(--line)}
 .rbot{border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom)}
@@ -442,7 +493,7 @@ button:disabled{opacity:.42; cursor:default}
 .rmenu{
   position:absolute; top:calc(var(--bar) + 4px); right:8px; left:8px; z-index:2;
   background:var(--surface-2); border:1px solid var(--line); border-radius:14px;
-  padding:8px; box-shadow:0 18px 40px rgba(0,0,0,.5);
+  padding:8px; box-shadow:var(--shadow-2);
 }
 .rmenu-row{display:flex; align-items:center; gap:8px; padding:4px 2px}
 .rmenu-row button{flex:1; background:var(--surface); border:1px solid var(--line); color:var(--ink)}
@@ -570,7 +621,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v35.20261216.1425';
+    var BUILD = 'v36.20261216.1500';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -1678,16 +1729,16 @@ function noteWeakReader() {
     const bar = document.createElement('div');
     bar.id = 'weakReader';
     bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:60;display:flex;gap:10px;align-items:center;'
-      + 'justify-content:center;flex-wrap:wrap;padding:10px 14px;background:#3a2a12;border-bottom:1px solid #6b4c1a;'
-      + 'color:#f2d9a8;font:13px/1.4 ui-sans-serif,system-ui,Arial,sans-serif;text-align:center';
+      + 'justify-content:center;flex-wrap:wrap;padding:10px 14px;background:var(--surface-2,#141922);'
+      + 'border-bottom:1px solid var(--accent);color:var(--ink,#f3f5f8);font:13px/1.45 ui-sans-serif,system-ui,Arial,sans-serif;text-align:center';
     const text = document.createElement('span');
     text.textContent = 'The balloon finder did not load, so pages are being read by the weaker built-in reader: '
       + 'fewer balloons found and more English left on the page.';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Try again';
-    btn.style.cssText = 'border:1px solid #8a6420;background:#5a3f12;color:#f7e6c4;border-radius:8px;'
-      + 'padding:5px 10px;cursor:pointer;font:inherit';
+    btn.style.cssText = 'border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:8px;'
+      + 'padding:6px 12px;cursor:pointer;font:inherit;font-weight:600;white-space:nowrap';
     btn.addEventListener('click', async () => {
       detectorDown = false;
       detectorError = '';
