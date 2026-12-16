@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v47.20261216.1732';
+    var BUILD = 'v48.20261216.1841';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4652,9 +4652,24 @@ function paintOverlay(page, canvas, bitmap) {
     // Better a balloon left in English than a word painted on the drawing.
     // a small Arabic line inside the balloon always beats English left visible,
     // so the type is set again smaller until real glyphs land in the paper
+    // Size the type by the balloon, not by how much text there is. Measured on
+    // Solo Leveling ch1: a one-line block filled 0.356 of its balloon's height
+    // and left a quarter of the balloon empty on every side, while a 4-to-6 line
+    // block filled 0.672. The size is raised towards 0.55 of the box, capped at
+    // 1.6x the fitted size so one word cannot fill a whole balloon.
+    const scales = (() => {
+      const base = [1, 0.72, 0.55, 0.42];
+      const pre2 = layoutBlock(ctx, b, { font: S.settings.font, mode: S.settings.layout, target: targetLang() });
+      const preH = pre2 ? pre2.lines.length * pre2.lineHeight : 0;
+      if (!(preH > 0) || !(fitBox.h > 0)) return base;
+      const ratio = preH / fitBox.h;
+      if (!(ratio > 0) || ratio >= 0.55) return base;
+      const pref = Math.min(1.6, 0.55 / ratio);
+      return pref > 1.02 ? [pref, 1, 0.72, 0.55, 0.42] : base;
+    })();
     let ok = null;
     let ink = 0;
-    for (const scale of [1, 0.72, 0.55, 0.42]) {
+    for (const scale of scales) {
       ok = drawBlock(tc, {
         ...b,
         bbox: { x0: fitBox.x, y0: fitBox.y, x1: fitBox.x + fitBox.w, y1: fitBox.y + fitBox.h },
@@ -4673,7 +4688,29 @@ function paintOverlay(page, canvas, bitmap) {
     tc.globalCompositeOperation = 'source-over';
     // The clip must not eat the type either: a word cut down to two letters is a
     // fragment on the artwork, and the English under it is already gone.
-    const inkClipped = inkCount(tc, fitBox);
+    let inkClipped = inkCount(tc, fitBox);
+    // A block made bigger by the balloon rule can overflow the paper or the box.
+    // Fall back to the size the box gave us before refusing it, so the change
+    // never turns a balloon that was fine into a refusal.
+    if ((inkClipped < 12 || inkClipped < ink * 0.5) && scales[0] > 1.02) {
+      tc.clearRect(0, 0, text.width, text.height);
+      for (const scale of [1, 0.72, 0.55, 0.42]) {
+        ok = drawBlock(tc, {
+          ...b,
+          bbox: { x0: fitBox.x, y0: fitBox.y, x1: fitBox.x + fitBox.w, y1: fitBox.y + fitBox.h },
+          clip: fitBox,
+        }, { ...opts, sizeScale: scale });
+        ink = ok ? inkCount(tc, fitBox) : 0;
+        if (ok && ink >= 12) break;
+        tc.clearRect(0, 0, text.width, text.height);
+      }
+      if (ok && ink >= 12) {
+        tc.globalCompositeOperation = 'destination-in';
+        tc.drawImage(mask.canvas, Math.round(box.x), Math.round(box.y));
+        tc.globalCompositeOperation = 'source-over';
+        inkClipped = inkCount(tc, fitBox);
+      }
+    }
     if (inkClipped < 12 || inkClipped < ink * 0.5) {
       st.noText += 1;
       pg.english.push({ why: 'the paper cut the type to a fragment', text: String(b.srcText || '').slice(0, 60) });
