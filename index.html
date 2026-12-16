@@ -62,6 +62,8 @@ p{ hanging-punctuation: first last; }
   font-family:var(--font-mono);
   font-variant-numeric:slashed-zero tabular-nums;
 }
+/* the last few small labels, lifted to the same floor */
+.build,.rprog,.card .thumb .badge,.blk .src{font-size:max(var(--min-type),0.8125rem)}
 /* 13. nothing thin and small: the floor is one size, at a real weight */
 small,.small,.foot,.drop-sub,.drop-note,.field small,.side-hint,.import-note,.rmenu-status,.rmenu-val,.rph,.rretry-chip{
   font-size:max(var(--min-type),0.8125rem);
@@ -621,7 +623,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v36.20261216.1500';
+    var BUILD = 'v38.20261216.1505';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -786,7 +788,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   <span>Manga Arabic Translator</span>
   <span class="dot">·</span>
   
-  <span>OCR by Tesseract, running locally</span>
+  <span>Balloon finder and text reader run on your device</span>
 </footer>
 
 <div id="reader" class="reader" hidden>
@@ -4279,6 +4281,92 @@ function inkCount(ctx, box) {
   return n;
 }
 
+/**
+ * Does the fill really clear the lettering?
+ *
+ * The erase works on the balloon's paper, and a thick stroke, or one that runs
+ * into the balloon's edge, can survive it: the English then stays legible around
+ * the Arabic, which is the one outcome that is worse than leaving the line in
+ * English. So the fill is checked against the source inside the block's own box,
+ * the surviving lettering is filled once more - only where it is surrounded by
+ * the fill, so a piece of drawing is never painted - and if anything still
+ * survives the block is left alone.
+ *
+ * @returns {boolean} true when no original lettering is left in the box
+ */
+function clearLettering(bitmap, mask, tb, st) {
+  if (!bitmap || !mask || !mask.canvas || !tb) return true;
+  const w = mask.canvas.width;
+  const h = mask.canvas.height;
+  const bx = Math.round(mask.box.x0);
+  const by = Math.round(mask.box.y0);
+  const pad = 3;
+  const x0 = Math.max(0, Math.floor(tb.x0) - bx - pad);
+  const y0 = Math.max(0, Math.floor(tb.y0) - by - pad);
+  const x1 = Math.min(w, Math.ceil(tb.x1) - bx + pad);
+  const y1 = Math.min(h, Math.ceil(tb.y1) - by + pad);
+  const bw = x1 - x0;
+  const bh = y1 - y0;
+  if (bw < 4 || bh < 4) return true;
+
+  const mctx = mask.canvas.getContext('2d', { willReadFrequently: true });
+  const fill = mctx.getImageData(x0, y0, bw, bh);
+  const fd = fill.data;
+
+  const src = document.createElement('canvas');
+  src.width = bw;
+  src.height = bh;
+  const sctx = src.getContext('2d', { willReadFrequently: true });
+  sctx.drawImage(bitmap, x0 + bx, y0 + by, bw, bh, 0, 0, bw, bh);
+  const sd = sctx.getImageData(0, 0, bw, bh).data;
+
+  let paper = [255, 255, 255];
+  for (let q = 0; q < fd.length; q += 4) {
+    if (fd[q + 3] > 250) { paper = [fd[q], fd[q + 1], fd[q + 2]]; break; }
+  }
+
+  const dark = (p) => 0.299 * sd[p * 4] + 0.587 * sd[p * 4 + 1] + 0.114 * sd[p * 4 + 2] < 120;
+  const covered = (p) => fd[p * 4 + 3] > 250;
+  const total = bw * bh;
+  const tolerance = 0.004;
+
+  let left = 0;
+  for (let p = 0; p < total; p += 1) if (dark(p) && !covered(p)) left += 1;
+  if (left / total <= tolerance) return true;
+
+  // one more pass, on the surviving lettering only, and only where the fill is
+  // all around it: that keeps a stroke inside the balloon and never paints art
+  const ring = [[-3, 0], [3, 0], [0, -3], [0, 3], [-3, -3], [3, -3], [-3, 3], [3, 3]];
+  let painted = 0;
+  for (let y = 0; y < bh; y += 1) {
+    for (let x = 0; x < bw; x += 1) {
+      const p = y * bw + x;
+      if (!dark(p) || covered(p)) continue;
+      let around = 0;
+      for (const [dx, dy] of ring) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+        if (covered(ny * bw + nx)) around += 1;
+      }
+      if (around < 5) continue;
+      fd[p * 4] = paper[0];
+      fd[p * 4 + 1] = paper[1];
+      fd[p * 4 + 2] = paper[2];
+      fd[p * 4 + 3] = 255;
+      painted += 1;
+    }
+  }
+  if (!painted) return false;
+  mctx.putImageData(fill, x0, y0);
+  if (st) st.erasedSecond = (st.erasedSecond || 0) + painted;
+
+  const after = mctx.getImageData(x0, y0, bw, bh).data;
+  let still = 0;
+  for (let p = 0; p < total; p += 1) if (dark(p) && after[p * 4 + 3] <= 250) still += 1;
+  return still / total <= tolerance;
+}
+
 function paintOverlay(page, canvas, bitmap) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -4329,6 +4417,15 @@ function paintOverlay(page, canvas, bitmap) {
     // A box that is mostly drawing is left alone - a translation is worth less
     // than an untouched drawing.
     try { eraseLetteringBox(mask, b.bbox, st); } catch { /* the fill must never break a paint */ }
+    // and the fill has to be complete: English still legible around the Arabic
+    // is worse than English, so a block that cannot be cleared is left alone
+    try {
+      if (!clearLettering(bitmap, mask, b.bbox, st)) {
+        st.restored = (st.restored || 0) + 1;
+        pg.english.push({ why: 'the erase did not clear the lettering', text: String(b.srcText || '').slice(0, 60) });
+        continue;
+      }
+    } catch { /* a check that fails must not stop the paint */ }
     // the paper has to hold lettering: a bright patch of artwork holds none, so
     // nothing is ever set on the drawing
     {
