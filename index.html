@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v50.20261216.2048';
+    var BUILD = 'v51.20261216.2126';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -3030,7 +3030,9 @@ async function translateAll(texts, opts = {}) {
     return fillLocal(out, unique, opts.target);
   }
 
-  let chain = provider === 'auto' ? ['google', 'mymemory'] : [provider];
+  // one engine only: a fallback that paraphrases differently on every call
+  // made every drawn-or-refused number depend on which engine answered
+  let chain = provider === 'auto' ? ['google'] : [provider];
 
   // Workers AI runs through our own Worker, which holds the model and the KV
   // cache, and it translates the page's lines together so they read as dialogue
@@ -3058,7 +3060,7 @@ async function translateAll(texts, opts = {}) {
     if (!left.length) return fillLocal(out, unique, opts.target);
     pending.length = 0;
     pending.push(...left);
-    chain = ['google', 'mymemory'];
+    chain = ['google'];
   }
 
   const queue = [...pending];
@@ -4629,7 +4631,7 @@ function paintOverlay(page, canvas, bitmap) {
     // a read block with no balloon box still gets painted, on the union of its
     // own lines: the mask below decides whether there is paper to paint on, so a
     // block that is not on a balloon simply stays in English
-    if (b.latin) { st.latin += 1; pg.english.push({ why: 'not translated', text: String(b.srcText || '').slice(0, 60) }); continue; }
+    if (b.latin) { st.latin += 1; pg.english.push({ why: b.why || 'not translated', text: String(b.srcText || '').slice(0, 60) }); continue; }
     st.total += 1;
     const box = b.clip || {
       x: b.bbox.x0, y: b.bbox.y0, w: b.bbox.x1 - b.bbox.x0, h: b.bbox.y1 - b.bbox.y0,
@@ -4916,6 +4918,7 @@ function paintOverlay(page, canvas, bitmap) {
       id: b.id,
       src: String(b.srcText || '').slice(0, 120),
       text: String(b.text || '').slice(0, 120),
+      engine: String(b.engine || ''),
       outcome: 'whitened',
       box: { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) },
       maskBox: {
@@ -4938,6 +4941,7 @@ function paintOverlay(page, canvas, bitmap) {
       src: String(e.text || '').slice(0, 120),
       outcome: 'kept-english',
       reason: String(e.why || ''),
+      engine: 'none',
       mask: null,
     });
   }
@@ -5448,8 +5452,8 @@ async function processPage(page, { useModel = true } = {}) {
       const tr = raw ? glossaryUnmark(raw, mark.used) : raw;
       const plausible = tr && tr.length <= Math.max(32, b.srcText.length * 4)
         && (targetLang() === 'fr' ? isLatinSafe(tr) : !looksLikeJunk(tr));
-      if (plausible) { b.text = tr; b.latin = false; }
-      else { b.text = b.srcText; b.latin = true; failed += 1; }
+      if (plausible) { b.text = tr; b.latin = false; b.engine = 'google'; }
+      else { b.text = b.srcText; b.latin = true; b.why = 'the translator returned nothing'; failed += 1; }
     }
 
     // A balloon that came back empty is not given up on at the first refusal.
@@ -5461,11 +5465,12 @@ async function processPage(page, { useModel = true } = {}) {
         if (!tr || (targetLang() === 'fr' ? !isLatinSafe(tr) : looksLikeJunk(tr))) return false;
         b.text = tr;
         b.latin = false;
+        b.engine = 'google';
         failed -= 1;
         return true;
       };
       // 1. the other free engine
-      for (const engine of ['google', 'mymemory']) {
+      for (const engine of ['google']) {
         const left = junk.filter((b) => b.latin);
         if (!left.length) break;
         if (settings.provider === engine) continue;
@@ -5475,7 +5480,7 @@ async function processPage(page, { useModel = true } = {}) {
         for (const b of left) accept(b, again.get(b.srcText));
       }
       // 2. the sentence split into its clauses
-      for (const engine of ['google', 'mymemory']) {
+      for (const engine of ['google']) {
         const left = junk.filter((b) => b.latin);
         if (!left.length) break;
         const clauses = new Map();
