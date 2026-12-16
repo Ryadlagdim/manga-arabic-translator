@@ -553,7 +553,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v17.20261216.0055';
+    var BUILD = 'v23.20261216.0518';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -620,7 +620,7 @@ button.secondary.wide{width:100%; margin-top:8px}
       <button id="resumeBtn" class="secondary wide" type="button" hidden>Continue reading</button>
       <button id="sampleBtn" class="linkbtn" type="button">Try a sample page</button>
       <p class="import-note" id="importNote" role="status" hidden></p>
-      <p class="drop-note">Nothing is uploaded. Pages are processed on your device; only the detected text is sent to the translation service.</p>
+      <p class="drop-note">Rien n'est envoyé en page entière : les images restent dans ton navigateur. Le texte de chaque bulle part pour être traduit. Pour une bulle que la lecture locale n'a pas réussi à lire, une petite découpe de cette bulle est envoyée à Cloudflare Workers AI pour être lue, et elle est gardée en cache pour ne partir qu'une fois. Importer depuis un lien passe par un proxy de lecture. L'envoi des bulles se coupe dans les réglages.</p>
     </div>
   </section>
 
@@ -656,6 +656,11 @@ button.secondary.wide{width:100%; margin-top:8px}
       <label for="optProxy">Image proxy</label>
       <input id="optProxy" type="url" placeholder="https://your-worker.workers.dev" spellcheck="false" autocomplete="off">
       <small>Needed only for sites that refuse to serve their pages to a browser. Leave empty otherwise.</small>
+    </div>
+    <div class="field">
+      <label for="optVision">Bulles non lues (Cloudflare AI)</label>
+      <input id="optVision" type="checkbox" checked>
+      <small>Une petite découpe de la bulle est envoyée au Worker pour être lue, une seule fois par bulle. Décoche pour que rien ne quitte l'appareil : la page est alors lue uniquement sur ton téléphone.</small>
     </div>
     <div class="field">
       <label for="optFont">Arabic font</label>
@@ -2800,15 +2805,15 @@ async function translateAll(texts, opts = {}) {
 // same page in the same chapter is never read twice. Nothing leaves the device
 // and nothing is written unless a page has actually been translated.
 
-const DB_NAME = 'manga-ar-v17';
-const OLD_DB = 'manga-ar-v16';
+const DB_NAME = 'manga-ar-v23';
+const OLD_DB = 'manga-ar-v22';
 const DB_VERSION = 1;
 const STORE = 'pages';
 // Bumped whenever the translation pipeline changes in a way that makes older
 // stored pages wrong. A stored page from an older pipeline is not a cache hit,
 // it is a stale answer that makes every fix look broken on his phone, so the
 // version is part of the key and a mismatch wipes the store.
-const CACHE_VERSION = 17;
+const CACHE_VERSION = 23;
 const VERSION_KEY = '__v';
 
 let dbPromise = null;
@@ -3058,7 +3063,7 @@ async function buildPdf(blobs) {
 
 
 const SETTINGS_KEY = 'manga-ar:settings';
-const DEFAULTS = { source: 'eng', provider: 'auto', key: '', font: 'cairo', layout: 'shrink', theme: 'system', proxy: 'https://manga-img-proxy.lagdimsoussiryad.workers.dev/' };
+const DEFAULTS = { source: 'eng', provider: 'auto', key: '', font: 'cairo', layout: 'shrink', theme: 'system', vision: true, proxy: 'https://manga-img-proxy.lagdimsoussiryad.workers.dev/' };
 
 const S = {
   pages: [],
@@ -3086,7 +3091,7 @@ const dom = {};
 function init() {
   const ids = ['drop', 'fileInput', 'pickBtn', 'sampleBtn', 'settingsBtn', 'settings', 'toolbar', 'status',
     'startBtn', 'stopBtn', 'zipBtn', 'clearBtn', 'pages', 'optSource', 'optProvider', 'optKey', 'keyField',
-    'optFont', 'optProxy', 'optLayout', 'addMoreBtn', 'importRow', 'urlInput', 'importBtn', 'importNote', 'readBtn',
+    'optFont', 'optProxy', 'optLayout', 'optVision', 'addMoreBtn', 'importRow', 'urlInput', 'importBtn', 'importNote', 'readBtn',
     'reader', 'readerPages', 'readerCount', 'readerClose', 'readerTop', 'readerBar',
     'readerToggle', 'readerMenu', 'readerTitle', 'readerZip', 'readerSettings',
     'readerTheme', 'readerPdf', 'readerGlossary', 'glossary', 'glossaryList', 'glossaryAdd', 'glossaryClose', 'resumeBtn',
@@ -3108,6 +3113,7 @@ function applySettingsToForm() {
   dom.optFont.value = S.settings.font;
   dom.optProxy.value = S.settings.proxy || '';
   dom.optLayout.value = S.settings.layout;
+  if (dom.optVision) dom.optVision.checked = S.settings.vision !== false;
   dom.keyField.hidden = S.settings.provider !== 'gemini';
 }
 
@@ -3247,6 +3253,10 @@ function wireEvents() {
 
   dom.optSource.addEventListener('change', () => { S.settings.source = dom.optSource.value; saveSettings(); resetOCR(); });
   dom.optProxy.addEventListener('input', () => { S.settings.proxy = dom.optProxy.value.trim(); saveSettings(); });
+  // the model reads only the balloons the local reader missed; turning it off
+  // keeps every page on the device and the page still renders, just with the
+  // balloons the reader could not read left in English
+  if (dom.optVision) dom.optVision.addEventListener('change', () => { S.settings.vision = dom.optVision.checked; saveSettings(); });
   dom.optFont.addEventListener('change', () => { S.settings.font = dom.optFont.value; saveSettings(); if (S.editing) refreshEditor(); });
   dom.optLayout.addEventListener('change', () => { S.settings.layout = dom.optLayout.value; saveSettings(); if (S.editing) refreshEditor(); });
   dom.optProvider.addEventListener('change', () => {
@@ -4004,7 +4014,13 @@ function paintOverlay(page, canvas, bitmap) {
       probe.width = Math.max(1, Math.round(mask.box.x1 - mask.box.x0));
       probe.height = Math.max(1, Math.round(mask.box.y1 - mask.box.y0));
       probe.getContext('2d').drawImage(bitmap, mask.box.x0, mask.box.y0, probe.width, probe.height, 0, 0, probe.width, probe.height);
-      if (!looksLikeLettering(probe)) {
+      // a balloon the model read is a balloon that holds lettering: its box is the
+      // whole bubble, so the letters are small inside it and the strict height
+      // band rejects a translation we know is right. For a vision block whose
+      // answer is a real sentence the band is widened, and nothing else changes.
+      const words = String(b.srcText || '').trim().split(/\s+/).filter(Boolean).length;
+      const relaxed = Boolean(b.vision) && words >= 2;
+      if (!looksLikeLettering(probe, relaxed ? { minH: 0.03, maxH: 0.6 } : null)) {
         st.noMask += 1;
         pg.english.push({ why: 'no lettering under the text', text: String(b.srcText || '').slice(0, 60) });
         continue;
@@ -4375,14 +4391,10 @@ async function processPage(page, { useModel = true } = {}) {
         const cy = (b.bbox.y0 + b.bbox.y1) / 2;
         return cx > x.x && cx < x.x + x.w && cy > x.y && cy < x.y + x.h;
       });
-      // any overlap at all counts: one pixel shared with a reading the gate
-      // refused means the reader saw lettering there and the box cannot be
-      // trusted, and a balloon left in English always beats a word on the art
-      const hadReading = (x) => refusedReadings.some((r) => {
-        const ox = Math.min(r.x1, x.x + x.w) - Math.max(r.x0, x.x);
-        const oy = Math.min(r.y1, x.y + x.h) - Math.max(r.y0, x.y);
-        return ox > 0 && oy > 0;
-      });
+      // a balloon the reader failed on is the best candidate the model has: the
+      // reader saw lettering there and could not make words of it. What protects
+      // the drawing is the size cap below, the NO gate and the two attempts, not
+      // a refusal list.
       // a speech balloon is small: a few percent of the page at most. The false
       // box that painted "إل أ" on page 5 was a large bright patch of drawing, so
       // a box bigger than 8% of the page, or wider or taller than a third of it,
@@ -4395,7 +4407,7 @@ async function processPage(page, { useModel = true } = {}) {
       // reading the gate refused keeps its English, because the model would read
       // the same bright patch of drawing and we would be painting on the artwork
       const unread = balloonBoxes
-        .filter((x) => x.w >= 18 && x.h >= 12 && bigEnough(x) && !hasBlock(x) && !hadReading(x))
+        .filter((x) => x.w >= 18 && x.h >= 12 && bigEnough(x) && !hasBlock(x))
         .slice(0, 15);
       const added = [];
       for (let i = 0; i < unread.length; i += 1) {
@@ -4415,6 +4427,22 @@ async function processPage(page, { useModel = true } = {}) {
               page.stage = `Reading ${i + 1} of ${unread.length} unread balloons again`;
               updateCard(page);
               answer = await visionReadOne(settings.proxy, page.bitmap, tight, { strict: true });
+            }
+          } else if (answer.text) {
+            // the same crop is read twice: two answers that agree are taken, a
+            // refusal against a reading, or two different inventions, are not.
+            // That balloon then gets one final attempt on a tighter crop, and if
+            // that disagrees too it stays in English rather than risk nonsense
+            const again = await visionReadOne(settings.proxy, page.bitmap, box);
+            const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+            if (!again.text || norm(again.text) !== norm(answer.text)) {
+              const tight = visionInsetBox(box, 0.12);
+              page.stage = `Reading ${i + 1} of ${unread.length} unread balloons again`;
+              updateCard(page);
+              const third = tight.w >= 16 && tight.h >= 12
+                ? await visionReadOne(settings.proxy, page.bitmap, tight, { strict: true })
+                : { text: null };
+              answer = { text: third.text || null };
             }
           }
           hit = answer.text || null;
@@ -4643,6 +4671,9 @@ function visionCropDataUrl(bitmap, box) {
   return canvas.toDataURL('image/jpeg', 0.86);
 }
 
+// answers that are never dialogue, whatever the model thinks it is doing
+const VISION_JUNK = /(^\s*\[)|^\s*none\.?\s*$|insert text|no balloons?|no balloon text|no text|no words|no lettering|i (do not|don'?t) see|i (can ?not|can'?t)|as an ai|\bsorry\b|the (image|balloons?|speech|crop)|this (image|crop)|transcri(pt|ption) (is|of)/i;
+
 // a crop inset from the balloon box: the second attempt looks only at the
 // lettering, so the model has nothing but words to answer with
 function visionInsetBox(box, ratio) {
@@ -4674,6 +4705,9 @@ async function visionReadOne(endpoint, bitmap, box, opts = {}) {
   if (!data || data.hasText !== true) return { text: null, retry: false };
   const text = (Array.isArray(data.texts) ? data.texts.join(' ') : '').trim();
   if (!text || !/[A-Za-z]/.test(text)) return { text: null, retry: false };
+  // a placeholder or a comment about the picture is not dialogue: a balloon left
+  // in English always beats a guess painted on the page
+  if (VISION_JUNK.test(text)) return { text: null, retry: false };
   return { text: text.slice(0, 400), retry: false };
 }
 
@@ -5236,12 +5270,14 @@ function looksLikeJunk(text) {
  * 1.5% of the region and form several small components the height of a line of
  * letters, not one large blob.
  */
-function looksLikeLettering(canvas) {
+function looksLikeLettering(canvas, opts) {
   const w = canvas.width;
   const h = canvas.height;
   if (w < 12 || h < 10) return false;
   let data;
   try { data = canvas.getContext('2d').getImageData(0, 0, w, h).data; } catch { return true; }
+  const minH = opts && opts.minH ? opts.minH : 0.05;
+  const maxH = opts && opts.maxH ? opts.maxH : 0.45;
   const total = w * h;
   const dark = new Uint8Array(total);
   let ink = 0;
@@ -5274,7 +5310,7 @@ function looksLikeLettering(canvas) {
       if (y < h - 1 && dark[p + w] && !seen[p + w]) { seen[p + w] = 1; stack.push(p + w); }
     }
     const ch = maxY - minY + 1;
-    if (size >= 6 && ch >= h * 0.05 && ch <= h * 0.45) good += 1;
+    if (size >= 6 && ch >= h * minH && ch <= h * maxH) good += 1;
   }
   return good >= 3;
 }
