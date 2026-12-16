@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v41.20261216.1515';
+    var BUILD = 'v42.20261216.1517';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4329,7 +4329,11 @@ function clearLettering(bitmap, mask, tb, st) {
     if (fd[q + 3] > 250) { paper = [fd[q], fd[q + 1], fd[q + 2]]; break; }
   }
 
-  const dark = (p) => 0.299 * sd[p * 4] + 0.587 * sd[p * 4 + 1] + 0.114 * sd[p * 4 + 2] < 120;
+  // lettering of either polarity: an inverted balloon is light type on dark
+  // paper, and a test that only looks for dark ink cannot see it at all
+  const lum = (p) => 0.299 * sd[p * 4] + 0.587 * sd[p * 4 + 1] + 0.114 * sd[p * 4 + 2];
+  const paperLum = 0.299 * paper[0] + 0.587 * paper[1] + 0.114 * paper[2];
+  const dark = (p) => Math.abs(lum(p) - paperLum) > 70;
   const covered = (p) => fd[p * 4 + 3] > 250;
   const total = bw * bh;
   const tolerance = 0.004;
