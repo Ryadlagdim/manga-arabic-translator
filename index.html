@@ -570,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v27.20261216.1056';
+    var BUILD = 'v28.20261216.1126';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4109,11 +4109,13 @@ function paintOverlay(page, canvas, bitmap) {
       let py0 = mask.box.y0;
       let px1 = mask.box.x1;
       let py1 = mask.box.y1;
+      let usedBlockBox = false;
       if (tb && tb.x1 - tb.x0 >= 12 && tb.y1 - tb.y0 >= 10) {
         px0 = Math.max(px0, Math.floor(tb.x0) - 2);
         py0 = Math.max(py0, Math.floor(tb.y0) - 2);
         px1 = Math.min(px1, Math.ceil(tb.x1) + 2);
         py1 = Math.min(py1, Math.ceil(tb.y1) + 2);
+        usedBlockBox = true;
       }
       const pw = Math.max(1, Math.round(px1 - px0));
       const ph = Math.max(1, Math.round(py1 - py0));
@@ -4127,7 +4129,14 @@ function paintOverlay(page, canvas, bitmap) {
       // answer is a real sentence the band is widened, and nothing else changes.
       const words = String(b.srcText || '').trim().split(/\s+/).filter(Boolean).length;
       const relaxed = Boolean(b.vision) && words >= 2;
-      if (!looksLikeLettering(probe, relaxed ? { minH: 0.03, maxH: 0.6 } : null)) {
+      // A box that is the reader's own text box is tight around the letters, so
+      // a line of type fills most of its height; the band is opened up for it.
+      // A box that is the whole balloon keeps the tight band, where a stroke of
+      // the drawing is wide and tall compared with the letters.
+      const band = usedBlockBox
+        ? { minH: 0.03, maxH: 0.92 }
+        : (relaxed ? { minH: 0.03, maxH: 0.6 } : null);
+      if (!looksLikeLettering(probe, band)) {
         st.noMask += 1;
         pg.english.push({ why: 'no lettering under the text', text: String(b.srcText || '').slice(0, 60) });
         continue;
