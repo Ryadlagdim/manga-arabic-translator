@@ -553,7 +553,8 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v10.20261215.2255';
+    var BUILD = 'v16.20261216.0143';
+    window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
       for (var i = 0; i < tags.length; i += 1) tags[i].textContent = BUILD;
@@ -1378,10 +1379,13 @@ function layoutBlock(ctx, block, opts) {
   // the size comes from the balloon's usable area, not from the English it
   // replaces: start large and shrink only until the whole text fits
   const cap = Math.max(12, medLine * 2.2);
-  let start = Math.min(boxH * 0.8, boxW * 0.6, cap, 96);
-  let size = 6;
+  let start = Math.min(boxH * 0.8, boxW * 0.6, cap, 96) * (opts.sizeScale || 1);
+  // the floor is low on purpose: a small Arabic line inside the balloon always
+  // beats English left visible
+  const floor = 4;
+  let size = floor;
   let lines = [];
-  for (let s = start; s >= 6; s -= 0.5) {
+  for (let s = start; s >= floor; s -= 0.5) {
     apply(s);
     const ls = wrapLines(ctx, text, boxW);
     if (fits(ls, s)) { size = s; lines = ls; break; }
@@ -1393,7 +1397,7 @@ function layoutBlock(ctx, block, opts) {
     // a small box is filled rather than skipped, and the caller leaves the
     // balloon in English if even this does not fit
     const oneLine = (block.lines || []).length <= 1;
-    size = opts.mode === 'overflow' ? Math.max(11, Math.min(boxH * 0.45, 22)) : (oneLine ? 4 : 5.5);
+    size = opts.mode === 'overflow' ? Math.max(11, Math.min(boxH * 0.45, 22)) : (oneLine ? 3.5 : 4);
     apply(size);
     lines = wrapLines(ctx, text, boxW * (opts.mode === 'overflow' ? 1.25 : 1));
   }
@@ -2543,7 +2547,7 @@ const INTERJECTIONS = new Map(Object.entries({
   please: 'أرجوك', why: 'لماذا', how: 'كيف', who: 'من', where: 'أين',
   run: 'اهرب', go: 'اذهب', help: 'ساعدني', wow: 'واو', ugh: 'أوه',
   impossible: 'مستحيل', crazy: 'جنون', enough: 'كفى', now: 'الآن', maybe: 'ربما',
-  ha: 'ها', ah: 'آه', eh: 'إيه', yo: 'يو', ow: 'آخ', hm: 'همم', mm: 'همم',
+  ah: 'آه', hm: 'همم',
   'thank you': 'شكراً', 'no way': 'مستحيل', 'come on': 'هيا',
   'lets go': 'هيا بنا', 'let us go': 'هيا بنا', 'of course': 'بالطبع',
   'oh my god': 'يا إلهي', 'what the hell': 'ما هذا',
@@ -2796,15 +2800,15 @@ async function translateAll(texts, opts = {}) {
 // same page in the same chapter is never read twice. Nothing leaves the device
 // and nothing is written unless a page has actually been translated.
 
-const DB_NAME = 'manga-ar-v10';
-const OLD_DB = 'manga-ar-v9';
+const DB_NAME = 'manga-ar-v16';
+const OLD_DB = 'manga-ar-v15';
 const DB_VERSION = 1;
 const STORE = 'pages';
 // Bumped whenever the translation pipeline changes in a way that makes older
 // stored pages wrong. A stored page from an older pipeline is not a cache hit,
 // it is a stale answer that makes every fix look broken on his phone, so the
 // version is part of the key and a mismatch wipes the store.
-const CACHE_VERSION = 10;
+const CACHE_VERSION = 16;
 const VERSION_KEY = '__v';
 
 let dbPromise = null;
@@ -3993,6 +3997,19 @@ function paintOverlay(page, canvas, bitmap) {
     // the fill is the balloon's own paper, pixel for pixel: no shape is drawn
     const mask = balloonMask(bitmap, box, { allowFull: !b.balloon });
     if (!mask) { st.noMask += 1; pg.english.push({ why: 'no paper under the text', text: String(b.srcText || '').slice(0, 60) }); continue; }
+    // the paper has to hold lettering: a bright patch of artwork holds none, so
+    // nothing is ever set on the drawing
+    {
+      const probe = document.createElement('canvas');
+      probe.width = Math.max(1, Math.round(mask.box.x1 - mask.box.x0));
+      probe.height = Math.max(1, Math.round(mask.box.y1 - mask.box.y0));
+      probe.getContext('2d').drawImage(bitmap, mask.box.x0, mask.box.y0, probe.width, probe.height, 0, 0, probe.width, probe.height);
+      if (!looksLikeLettering(probe)) {
+        st.noMask += 1;
+        pg.english.push({ why: 'no lettering under the text', text: String(b.srcText || '').slice(0, 60) });
+        continue;
+      }
+    }
     // the Arabic goes on a scratch layer, then everything that is not paper is
     // cut away, so a glyph can never land on the artwork
     const text = document.createElement('canvas');
@@ -4017,15 +4034,24 @@ function paintOverlay(page, canvas, bitmap) {
     // one attempt only: shrinking the type until something lands put Arabic on
     // the artwork, because a bright patch of drawing can pass the paper test.
     // Better a balloon left in English than a word painted on the drawing.
-    const ok = drawBlock(tc, {
-      ...b,
-      bbox: { x0: fitBox.x, y0: fitBox.y, x1: fitBox.x + fitBox.w, y1: fitBox.y + fitBox.h },
-      clip: fitBox,
-    }, opts);
+    // a small Arabic line inside the balloon always beats English left visible,
+    // so the type is set again smaller until real glyphs land in the paper
+    let ok = null;
+    let ink = 0;
+    for (const scale of [1, 0.72, 0.55, 0.42]) {
+      ok = drawBlock(tc, {
+        ...b,
+        bbox: { x0: fitBox.x, y0: fitBox.y, x1: fitBox.x + fitBox.w, y1: fitBox.y + fitBox.h },
+        clip: fitBox,
+      }, { ...opts, sizeScale: scale });
+      ink = ok ? inkCount(tc, fitBox) : 0;
+      if (ok && ink >= 12) break;
+      tc.clearRect(0, 0, text.width, text.height);
+    }
     if (!ok) { st.noText += 1; continue; }
     // fill and text are one unit: nothing is painted unless real glyphs landed
     // inside the paper. A balloon is never left blank.
-    if (inkCount(tc, fitBox) < 12) { st.noText += 1; continue; }
+    if (ink < 12) { st.noText += 1; continue; }
     tc.globalCompositeOperation = 'destination-in';
     tc.drawImage(mask.canvas, Math.round(box.x), Math.round(box.y));
     tc.globalCompositeOperation = 'source-over';
@@ -4117,6 +4143,52 @@ async function processPage(page, { useModel = true } = {}) {
     // read bright patches of the drawing as lettering, and the Arabic it produced
     // landed on the artwork on page 5. The reading stage needs a shape test, not
     // another pass.
+    // Second chance: a balloon the detector found but read nothing in is read
+    // again on its own crop, scaled up, with a segmentation mode that suits one
+    // small block. The crop only counts when it holds ink on paper, so a bright
+    // patch of the drawing is never read as lettering.
+    if (balloonBoxes.length) {
+      const readInside = (x) => lines.some((l) => {
+        const cx = (l.bbox.x0 + l.bbox.x1) / 2;
+        const cy = (l.bbox.y0 + l.bbox.y1) / 2;
+        return cx > x.x && cx < x.x + x.w && cy > x.y && cy < x.y + x.h;
+      });
+      const missed = balloonBoxes
+        .filter((x) => x.w > 22 && x.h > 14 && !readInside(x))
+        .slice(0, 10);
+      if (missed.length) {
+        page.stage = 'Reading small lettering';
+        updateCard(page);
+        try {
+          for (const box of missed) {
+            if (S.stop) break;
+            const crop = cropForOcr(source, box, { pad: 4, targetWidth: Math.round(box.w * 2.4), maxScale: 4 });
+            if (!looksLikeLettering(crop.canvas)) continue;
+            let found = [];
+            for (const psm of [6, 11]) {
+              await setPsm(worker, psm);
+              found = await recognizeLines(worker, crop.canvas, { minConfidence: 18, minLetters: 2 });
+              if (found.length) break;
+            }
+            if (!found.length) continue;
+            const idx = balloonBoxes.indexOf(box);
+            for (const l of found) {
+              l.bbox = {
+                x0: l.bbox.x0 / crop.scale + crop.x,
+                y0: l.bbox.y0 / crop.scale + crop.y,
+                x1: l.bbox.x1 / crop.scale + crop.x,
+                y1: l.bbox.y1 / crop.scale + crop.y,
+              };
+              l.para = `bal${idx}`;
+              lines.push(l);
+            }
+          }
+          await setPsm(worker, 3);
+        } catch (e) {
+          console.warn('[ocr] second pass skipped', e.message);
+        }
+      }
+    }
     page.passes = result.passes;
     // kept on window so a run can be read back from the console: how many
     // balloons the page had, how many survived the filters, how many were read
@@ -4169,6 +4241,7 @@ async function processPage(page, { useModel = true } = {}) {
     blocks.length = 0;
     blocks.push(...kept);
   }
+  const refusedReadings = [];
   // A reading with no real word in it is a mark on the drawing or lettering the
   // reader made up ("ik HA >"). Translating it word by word prints Arabic
   // nonsense in a balloon, which is worse than leaving the balloon in English:
@@ -4180,8 +4253,21 @@ async function processPage(page, { useModel = true } = {}) {
       const t = String(b.srcText || '').trim();
       const tokens = t.split(/\s+/).filter(Boolean);
       const wordy = tokens.filter((w) => (w.match(/[A-Za-z]/g) || []).length >= 3);
-      const noise = !wordy.length && !b.weakKept && !localInterjection(t);
-      if (noise) { b.noise = true; continue; }
+      // two letters is not a word: "LR" read off a pale patch of drawing used to
+      // survive this gate only because a false balloon box vouched for it, and it
+      // was then painted on the artwork as "إل آر". A block needs three letters to
+      // be worth translating at all, whatever box it landed in.
+      const letters = (t.match(/[A-Za-z]/g) || []).length;
+      const tooShort = letters < 3 && !localInterjection(t);
+      const noise = tooShort || (!wordy.length && !b.weakKept && !localInterjection(t));
+      if (noise) {
+        b.noise = true;
+        // a box the reader did read and the gate refused is NOT a candidate for
+        // the vision pass: the model answers YES to any crop with dark strokes in
+        // it, so a bright patch of drawing would come back as text and be painted
+        refusedReadings.push(b.bbox);
+        continue;
+      }
       kept.push(b);
     }
     blocks.length = 0;
@@ -4275,6 +4361,74 @@ async function processPage(page, { useModel = true } = {}) {
     const bound = blocks.filter((b) => b.clip);
     blocks.length = 0;
     blocks.push(...bound, ...mergedFree);
+  }
+  // vision reading, only where the local reader failed: a balloon that came
+  // back with no text, or whose text the noise gate refused, is read once by the
+  // model. Everything the local reader already reads stays local, so a chapter
+  // costs a handful of calls instead of eighty. A NO from the model is final:
+  // the balloon stays exactly as it is and nothing is painted there.
+  if (settings.vision !== false && settings.proxy && balloonBoxes.length && page.bitmap && !S.stop) {
+    try {
+      const pageKey = page.cacheKey || page.id;
+      const hasBlock = (x) => blocks.some((b) => {
+        const cx = (b.bbox.x0 + b.bbox.x1) / 2;
+        const cy = (b.bbox.y0 + b.bbox.y1) / 2;
+        return cx > x.x && cx < x.x + x.w && cy > x.y && cy < x.y + x.h;
+      });
+      // any overlap at all counts: one pixel shared with a reading the gate
+      // refused means the reader saw lettering there and the box cannot be
+      // trusted, and a balloon left in English always beats a word on the art
+      const hadReading = (x) => refusedReadings.some((r) => {
+        const ox = Math.min(r.x1, x.x + x.w) - Math.max(r.x0, x.x);
+        const oy = Math.min(r.y1, x.y + x.h) - Math.max(r.y0, x.y);
+        return ox > 0 && oy > 0;
+      });
+      // a speech balloon is small: a few percent of the page at most. The false
+      // box that painted "إل أ" on page 5 was a large bright patch of drawing, so
+      // a box bigger than 8% of the page, or wider or taller than a third of it,
+      // is never sent to the model: that is sky, not a bubble
+      const pageW = page.bitmap.width || 1;
+      const pageH = page.bitmap.height || 1;
+      const maxArea = pageW * pageH * 0.08;
+      const bigEnough = (x) => x.w * x.h <= maxArea && x.w <= pageW / 3 && x.h <= pageH / 3;
+      // only a balloon the reader returned nothing for at all: a balloon whose
+      // reading the gate refused keeps its English, because the model would read
+      // the same bright patch of drawing and we would be painting on the artwork
+      const unread = balloonBoxes
+        .filter((x) => x.w >= 18 && x.h >= 12 && bigEnough(x) && !hasBlock(x) && !hadReading(x))
+        .slice(0, 15);
+      const added = [];
+      for (let i = 0; i < unread.length; i += 1) {
+        if (S.stop) break;
+        const box = unread[i];
+        const key = `${VISION_BUILD}|${pageKey}|${Math.round(box.x)},${Math.round(box.y)},${Math.round(box.w)},${Math.round(box.h)}`;
+        let hit = visionCacheGet(key);
+        if (hit === undefined) {
+          page.stage = `Reading ${i + 1} of ${unread.length} unread balloons`;
+          updateCard(page);
+          hit = await visionReadOne(settings.proxy, page.bitmap, box);
+          visionCacheSet(key, hit);
+        }
+        if (hit) added.push({ box, text: hit });
+      }
+      // nothing is applied unless every call of this page came back: a page is
+      // never half read, so a Worker that dies mid-page leaves the page exactly
+      // as the local reader made it
+      for (const a of added) {
+        blocks.push({
+          srcText: a.text,
+          text: a.text,
+          latin: false,
+          bbox: { x0: a.box.x + 2, y0: a.box.y + 2, x1: a.box.x + a.box.w - 2, y1: a.box.y + a.box.h - 2 },
+          lines: [],
+          balloon: true,
+          clip: { x: a.box.x, y: a.box.y, w: a.box.w, h: a.box.h },
+          vision: true,
+        });
+      }
+    } catch (e) {
+      console.warn('[vision] left the page to the local reader:', e.message);
+    }
   }
   // a read block with real text is translated too: when the balloon detector
   // misses a bubble, its text still has to come out in Arabic, and the paint
@@ -4433,6 +4587,72 @@ async function processPage(page, { useModel = true } = {}) {
   page.bitmap?.close?.();
   page.bitmap = null;
   updateCard(page);
+}
+
+
+/* ------------------------------------------------------------ vision read */
+// The detector keeps the boxes; the vision model only reads what is inside
+// them. One call per balloon, answered YES or NO plus the text, so a box that
+// is really a bright patch of drawing is refused by the same call that reads a
+// real balloon. Every answer is cached per page and box, for good.
+// keyed by build: an answer read by an older pipeline is never served again,
+// so a fix cannot look broken because a stale YES came back from the cache
+const VISION_CACHE_KEY = 'manga-ar:vision:v2';
+const VISION_BUILD = (typeof window !== 'undefined' && window.__BUILD) || 'dev';
+let visionCache = null;
+
+function visionCacheGet(key) {
+  if (!visionCache) {
+    try { visionCache = JSON.parse(localStorage.getItem(VISION_CACHE_KEY) || '{}'); } catch { visionCache = {}; }
+  }
+  return Object.prototype.hasOwnProperty.call(visionCache, key) ? visionCache[key] : undefined;
+}
+
+function visionCacheSet(key, value) {
+  if (!visionCache) visionCacheGet('__init__');
+  visionCache[key] = value;
+  try {
+    const keys = Object.keys(visionCache);
+    if (keys.length > 4000) for (const k of keys.slice(0, 800)) delete visionCache[k];
+    localStorage.setItem(VISION_CACHE_KEY, JSON.stringify(visionCache));
+  } catch { /* private mode or quota: the page cache still holds the result */ }
+}
+
+function visionCropDataUrl(bitmap, box) {
+  const scale = Math.min(3, Math.max(1, 900 / Math.max(1, box.w)));
+  const w = Math.max(8, Math.round(box.w * scale));
+  const h = Math.max(8, Math.round(box.h * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bitmap, box.x, box.y, box.w, box.h, 0, 0, w, h);
+  return canvas.toDataURL('image/jpeg', 0.86);
+}
+
+async function visionReadOne(endpoint, bitmap, box, timeoutMs = 12000) {
+  const control = new AbortController();
+  const timer = setTimeout(() => control.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetch(`${endpoint.replace(/\/?$/, '/')}text`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: visionCropDataUrl(bitmap, box) }),
+      signal: control.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 429) throw new Error('quota');
+  if (!res.ok) throw new Error(`vision answered HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data || data.hasText !== true) return null;
+  const text = (Array.isArray(data.texts) ? data.texts.join(' ') : '').trim();
+  if (!text || !/[A-Za-z]/.test(text)) return null;
+  return text.slice(0, 400);
 }
 
 /* ---------------------------------------------------------- chapter import */
@@ -4985,6 +5205,56 @@ function looksLikeJunk(text) {
   if (noise > 1) return true;
   if (letters && arabic / letters < 0.65) return true;
   return false;
+}
+
+/**
+ * A candidate region is lettering only when it holds ink on paper. A bright
+ * patch of artwork is paper with nothing written on it, so it fails here and
+ * nothing is ever painted on it. Ink is dark pixels; they must cover at least
+ * 1.5% of the region and form several small components the height of a line of
+ * letters, not one large blob.
+ */
+function looksLikeLettering(canvas) {
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 12 || h < 10) return false;
+  let data;
+  try { data = canvas.getContext('2d').getImageData(0, 0, w, h).data; } catch { return true; }
+  const total = w * h;
+  const dark = new Uint8Array(total);
+  let ink = 0;
+  for (let i = 0; i < total; i += 1) {
+    const y = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+    if (y < 90) { dark[i] = 1; ink += 1; }
+  }
+  if (ink / total < 0.015) return false;
+  const seen = new Uint8Array(total);
+  const stack = [];
+  let good = 0;
+  for (let i = 0; i < total; i += 1) {
+    if (!dark[i] || seen[i]) continue;
+    stack.length = 0;
+    stack.push(i);
+    seen[i] = 1;
+    let size = 0;
+    let minY = h;
+    let maxY = 0;
+    while (stack.length) {
+      const p = stack.pop();
+      size += 1;
+      const x = p % w;
+      const y = (p - x) / w;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (x > 0 && dark[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; stack.push(p - 1); }
+      if (x < w - 1 && dark[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; stack.push(p + 1); }
+      if (y > 0 && dark[p - w] && !seen[p - w]) { seen[p - w] = 1; stack.push(p - w); }
+      if (y < h - 1 && dark[p + w] && !seen[p + w]) { seen[p + w] = 1; stack.push(p + w); }
+    }
+    const ch = maxY - minY + 1;
+    if (size >= 6 && ch >= h * 0.05 && ch <= h * 0.45) good += 1;
+  }
+  return good >= 3;
 }
 
 function pageErrorLabel(e) {
