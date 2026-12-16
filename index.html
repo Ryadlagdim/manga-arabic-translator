@@ -570,7 +570,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v28.20261216.1126';
+    var BUILD = 'v29.20261216.1215';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -3645,15 +3645,33 @@ function showResume() {
 
 async function exportPdf() {
   const list = dom.reader.hidden ? S.pages : readerList();
+  if (!list.length) { toast('Add some pages first.'); return; }
   const ready = list.filter(isReady);
   if (!ready.length) { toast('Translate a page first.'); return; }
   dom.readerMenu.hidden = true;
-  toast('Building the PDF\u2026');
+  // A chapter with pages missing reads as a broken chapter, and he would have
+  // to find out which ones: a page that is not translated goes in as its own
+  // source image, and the toast says how many of those there are. The pages are
+  // composited one at a time on purpose - a whole chapter of full-size canvases
+  // built at once is what runs a phone out of memory.
   try {
-    const pdf = await buildPdf(await Promise.all(ready.map((p) => compositeBlob(p))));
-    const name = `chapter-${(S.chapter && S.chapter.episodeNo) || 1}-ar.pdf`;
+    const blobs = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const page = list[i];
+      const blob = isReady(page) ? await compositeBlob(page) : page.blob;
+      if (blob) blobs.push(blob);
+      if (i && i % 4 === 0) toast(`Building the PDF: ${i}/${list.length}\u2026`, 1200);
+      await sleep(0);
+    }
+    if (!blobs.length) { toast('PDF failed.'); return; }
+    const pdf = await buildPdf(blobs);
+    const lang = S.settings.target === 'fr' ? 'fr' : 'ar';
+    const name = `chapter-${(S.chapter && S.chapter.episodeNo) || 1}-${lang}.pdf`;
     downloadBlob(pdf, name);
-    toast(`PDF ready: ${ready.length} page${ready.length === 1 ? '' : 's'}.`);
+    const skipped = blobs.length - ready.length;
+    toast(skipped
+      ? `PDF ready: ${blobs.length} pages, ${skipped} of them not translated yet.`
+      : `PDF ready: ${blobs.length} page${blobs.length === 1 ? '' : 's'}.`);
   } catch (e) {
     console.error(e);
     toast('PDF failed.');
@@ -5144,7 +5162,7 @@ function readerAtEnd(dir) {
 // they scroll into view, so a long chapter is readable in seconds instead of
 // waiting for every panel. Two pages are processed at a time at most.
 const R = {
-  zoom: 1, fit: 'width', order: 'rtl', pages: [], current: 1,
+  zoom: 1, fit: 'width', order: 'ltr', pages: [], current: 1,
   obs: null, queue: [], active: 0, concurrency: 2, visible: new Set(),
   win: { start: -1, end: -1 }, metrics: null, raf: 0, onScroll: null, auto: true, pendingIndex: 0,
 };
