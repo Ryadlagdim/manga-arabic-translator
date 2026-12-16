@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v46.20261216.1640';
+    var BUILD = 'v47.20261216.1732';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4506,6 +4506,10 @@ function paintOverlay(page, canvas, bitmap) {
   const st = (window.__ovStats = window.__ovStats || { drawn: 0, noMask: 0, noText: 0, overlap: 0, latin: 0, total: 0 });
   st.byPage = st.byPage || {};
   const pg = (st.byPage[page.id] = st.byPage[page.id] || { drawn: 0, english: [] });
+  // The record of what this paint touched on this page. Nothing in the paint
+  // path reads it: it is the same mask and the same boxes the erase already
+  // produces, kept instead of thrown away.
+  page.eraseLog = [];
   let drawn = 0;
   // one balloon is painted once: a block whose area lands on a balloon that has
   // already been painted is dropped, never painted on top of the first
@@ -4750,10 +4754,36 @@ function paintOverlay(page, canvas, bitmap) {
         }
       }
     } catch { /* the audit must never break a paint */ }
+    // what was whitened here, exactly: the paper region that was drawn over the
+    // old lettering, its box in page coordinates, and the mask itself
+    page.eraseLog.push({
+      id: b.id,
+      src: String(b.srcText || '').slice(0, 120),
+      text: String(b.text || '').slice(0, 120),
+      outcome: 'whitened',
+      box: { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) },
+      maskBox: {
+        x0: Math.round(mask.box.x0), y0: Math.round(mask.box.y0),
+        x1: Math.round(mask.box.x1), y1: Math.round(mask.box.y1),
+      },
+      paper: mask.paper,
+      mask: mask.canvas.toDataURL('image/png'),
+    });
     painted.push(box);
     st.drawn += 1;
     pg.drawn += 1;
     drawn += 1;
+  }
+  // and what was left in English, with the reason, so the record covers the
+  // whole page and not only the balloons that were painted
+  for (const e of pg.english) {
+    page.eraseLog.push({
+      id: '',
+      src: String(e.text || '').slice(0, 120),
+      outcome: 'kept-english',
+      reason: String(e.why || ''),
+      mask: null,
+    });
   }
   return drawn;
 }
@@ -4788,6 +4818,26 @@ window.__dbgDraw = (page, block) => {
   }
   return { maskBox: mask.box, fitBox, ok, before, after, text: block.text };
 };
+
+/* Read-only views of the erase record, for inspection. */
+window.__eraseLog = (pageId) => {
+  const page = pageId ? S.pages.find((p) => p.id === pageId) : S.pages[0];
+  if (!page) return null;
+  return {
+    id: page.id,
+    entries: (page.eraseLog || []).map((e) => ({ ...e, mask: e.mask ? String(e.mask).slice(0, 34) + '...' : null })),
+  };
+};
+window.__eraseRecord = (pageId) => {
+  const page = pageId ? S.pages.find((p) => p.id === pageId) : S.pages[0];
+  return page ? page.eraseLog || [] : null;
+};
+window.__eraseSummary = () => S.pages.map((p) => ({
+  id: p.id,
+  whitened: (p.eraseLog || []).filter((e) => e.outcome === 'whitened').length,
+  keptEnglish: (p.eraseLog || []).filter((e) => e.outcome === 'kept-english').length,
+  maskBytes: (p.eraseLog || []).reduce((a, e) => a + (e.mask ? e.mask.length : 0), 0),
+}));
 
 function overlayFor(page) {
   if (!page.overlayCanvas) page.overlayCanvas = document.createElement('canvas');
@@ -5894,6 +5944,7 @@ async function useCachedResult(page) {
   // a cached page is a list of translated blocks, never a rendered image, so a
   // change to the renderer never needs the text translated again
   page.blocks = hit.blocks;
+  page.eraseLog = Array.isArray(hit.eraseLog) ? hit.eraseLog : [];
   page.status = 'done';
   page.progress = 1;
   page.stage = 'From cache';
@@ -6137,7 +6188,7 @@ function pumpReader() {
         // the whole chapter, which is how a chapter ends up half translated
         try {
           if (page.status === 'done' && page.cacheKey && page.blocks) {
-            await writeCached(page.cacheKey, new Blob([JSON.stringify(page.blocks)], { type: 'application/json' }), { blocks: page.blocks });
+            await writeCached(page.cacheKey, new Blob([JSON.stringify(page.blocks)], { type: 'application/json' }), { blocks: page.blocks, eraseLog: page.eraseLog || [] });
           }
         } catch (e) {
           console.warn('[page] cache write failed', e.message);
