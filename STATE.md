@@ -92,6 +92,8 @@ Earlier builds on the same chapters: webtoon v25 6 pages with English, v27 14, v
 - PDF export is verified (v29): 63 pages, reading order, 4.9 MB, opened and inspected.
 - The phone-width render check (`tools cloud_browser set-viewport --preset mobile`, 390 x 844) works and was used on v45: settings lay out correctly and the French option reads "French (soon)" and is disabled.
 
+- Paint on the artwork, found on Tower of God ep1 page 5 in French (v45): the page is a hand-lettered splash on a blank page reading "...IS HERE." The reader misread it as "1S HERE."; the erase cleared the thin parts of the art lettering and left the thick strokes, the survivors test only counts strokes surrounded by the fill so the leftovers went uncounted, the block passed as cleared, and "1S ICI." was drawn over what was left, with part of the drawing destroyed. Arabic refuses the same block (short Arabic fails the fill test), so the defect is not language-specific, French just passes the check there. Do not go back to v38's stricter survivors test (it counted balloon outlines and refused 37 blocks on Solo Leveling); the usable signal is leftover ink that sits next to area the erase already cleared inside the block's own box, which a balloon outline never is. Measure its cost on Solo Leveling before shipping. Until then French stays disabled.
+
 ## Roadmap, in the order the user asked for
 
 1. PDF export - done and verified (v29).
