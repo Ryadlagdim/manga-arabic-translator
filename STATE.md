@@ -15,6 +15,13 @@ Why: page 26's right balloon had a 396 px wide rectangular box. The Arabic was l
 How: `paperSpan(mask, box)` reads the paper mask row by row (alpha > 250) and returns, for a line index, line count and font size, the narrowest paper width in that line's band and the paper's centre at that band. `layoutBlock` wraps each line to that width; `drawBlock` centres each line on that centre. Blocks with no mask (lettering on the artwork) keep the old fallback, since there is no shape to fit.
 
 Measured, chapter 1, 63 pages, both builds: drawn count identical page for page (43 fully, 10 partly, 2 sound-effect only, 8 with no lettering). Font sizes with the shape fit off: min 14, p10 27, median 43, p90 64, max 118, four under 20 px. With it on: min 17, p10 31, median 39, p90 53, max 96, two under 20 px. The floor rose and the ceiling fell: it is not a shrink-to-fit. Deployed 17/12 15:04.
+## Rule added 17/12 17:00: a slow page is refused, never re-read by a weaker reader
+
+PAGE_BUDGET_MS is 25 s per page. When it fires, the page is refused: every block is marked with "the read is not reliable" and the page stays in English. The old failure path re-ran the same page through the heuristic reader (`processPage(page, { useModel: false })`), and two such failures dropped the model for the whole session. That is where phantom blocks and wrong reads came from, and why the same file gave 38 fully drawn pages in one session and 44 in another: a contended machine silently read the rest of the chapter with the weak reader.
+
+A timeout is slow, not broken. Only a reader that throws or fails to load may drop the model; a page that runs out of time must not, and the next page still gets the model. The rule in one line: fewer balloons on a slow machine is acceptable, a different sentence is not.
+
+Measured 17/12 on v60, chapter 1, 63 pages: clean run 44 fully drawn / 8 partly / 3 nothing / 8 no lettering, per-page median 2.45 s, p95 4.27 s, max 5.82 s. With a second model instance sweeping the same chapter at the same time: same 44/8/3/8, max 6.85 s, no page over 10 s, every page on the model path.
 ---
 
 # State
