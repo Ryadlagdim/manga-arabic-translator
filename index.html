@@ -1445,6 +1445,62 @@ function wrapLines(ctx, text, maxW) {
  * Find the largest font size that fits the block, and wrap the text for it.
  * @returns {{size:number, lines:string[], lineHeight:number}|null}
  */
+
+/**
+ * The paper's own width at every height of a balloon, not the rectangle around it.
+ * A balloon is an ellipse: on page 26 its box was 396 px wide, but at the height of
+ * the third line its paper was narrower than the 293 px line, so the Arabic crossed
+ * the outline and was cut mid-word. The layout reads this profile, and no line is
+ * ever wider than the paper at the height where that line is drawn.
+ */
+function paperSpan(mask, box) {
+  if (!mask || !mask.canvas) return null;
+  const g = mask.canvas.getContext('2d', { willReadFrequently: true });
+  const w = mask.canvas.width;
+  const h = mask.canvas.height;
+  let d;
+  try { d = g.getImageData(0, 0, w, h).data; } catch { return null; }
+  const ox = box.x;
+  const oy = box.y;
+  const L = new Float64Array(h).fill(-1);
+  const R = new Float64Array(h).fill(-1);
+  let first = -1;
+  let last = -1;
+  for (let y = 0; y < h; y += 1) {
+    let l = -1;
+    let r = -1;
+    for (let x = 0; x < w; x += 1) if (d[(y * w + x) * 4 + 3] > 250) { if (l < 0) l = x; r = x; }
+    if (l >= 0) { L[y] = l + ox; R[y] = r + 1 + ox; if (first < 0) first = y; last = y; }
+  }
+  if (first < 0) return null;
+  const top = oy + first;
+  const bot = oy + last + 1;
+  const sp = (i, n, size) => {
+    const lh = size * LINE_HEIGHT;
+    const t0 = (top + bot) / 2 - (n * lh) / 2 + i * lh;
+    const t1 = t0 + lh;
+    const pad = Math.max(2, size * 0.12);
+    let wmin = Infinity;
+    let lmin = Infinity;
+    let rmax = -Infinity;
+    const ya = Math.max(first, Math.floor(t0 - oy));
+    const yb = Math.min(last, Math.ceil(t1 - oy) - 1);
+    for (let y = ya; y <= yb; y += 1) {
+      if (L[y] < 0) continue;
+      const ww = R[y] - L[y];
+      if (ww < wmin) wmin = ww;
+      if (L[y] < lmin) lmin = L[y];
+      if (R[y] > rmax) rmax = R[y];
+    }
+    if (!isFinite(wmin)) return null;
+    return { w: wmin - 2 * pad, cx: (lmin + rmax) / 2 };
+  };
+  sp.height = () => bot - top;
+  sp.top = top;
+  sp.bottom = bot;
+  return sp;
+}
+
 function layoutBlock(ctx, block, opts) {
   const text = (block.text || '').trim();
   if (!text) return null;
@@ -1454,11 +1510,43 @@ function layoutBlock(ctx, block, opts) {
   const font = FONTS[opts.font] || FONTS.cairo;
   const latin = block.latin || opts.target === 'fr';
   const family = latin ? LATIN_FAMILY : familyOf(font);
+  // the balloon's paper, row by row, when the caller has a mask to read
+  const span = opts.span || null;
+  const availH = span ? span.height() : boxH;
 
-  const apply = (size) => { ctx.font = `${latin ? 700 : font.weight} ${size}px ${family}`; };
-  const fits = (lines, size) =>
-    lines.length * size * LINE_HEIGHT <= boxH + 0.5 &&
-    lines.every((l) => ctx.measureText(l).width <= boxW + 0.5);
+  const apply = (size) => { ctx.font = (latin ? 700 : font.weight) + ' ' + size + 'px ' + family; };
+  // a line may only use the paper that exists at the height where it is drawn:
+  // the rectangle around an ellipse is wider than the ellipse itself
+  const bandW = (i, n, size) => {
+    if (!span) return boxW;
+    const s = span(i, n, size);
+    return s ? Math.max(8, Math.min(boxW, s.w)) : 0;
+  };
+  const fits = (lines, size) => {
+    if (lines.length * size * LINE_HEIGHT > availH + 0.5) return false;
+    return lines.every((l, i) => ctx.measureText(l).width <= bandW(i, lines.length, size) + 0.5);
+  };
+  // wrapping against a shape: a line's width depends on where it sits, so the
+  // wrap and the line count settle each other, three passes at most
+  const wrapShaped = (size) => {
+    const words = text.split(/\s+/).filter(Boolean);
+    let n = 1;
+    let outLines = [text];
+    for (let pass = 0; pass < 3; pass += 1) {
+      const ls = [];
+      let cur = '';
+      for (const wd of words) {
+        const t = cur ? cur + ' ' + wd : wd;
+        if (!cur || ctx.measureText(t).width <= bandW(ls.length, Math.max(n, ls.length + 1), size) + 0.5) cur = t;
+        else { ls.push(cur); cur = wd; }
+      }
+      if (cur) ls.push(cur);
+      outLines = ls;
+      if (ls.length === n) break;
+      n = ls.length;
+    }
+    return outLines;
+  };
 
   // keep the Arabic about the size of the lettering it replaces
   const heights = (block.lines || [])
@@ -1466,33 +1554,30 @@ function layoutBlock(ctx, block, opts) {
     .filter((h) => h > 3)
     .sort((a, b) => a - b);
   const medLine = heights.length ? heights[Math.floor(heights.length / 2)] : boxH * 0.6;
-  // the size comes from the balloon's usable area, not from the English it
-  // replaces: start large and shrink only until the whole text fits
   const cap = Math.max(12, medLine * 2.2);
-  let start = Math.min(boxH * 0.8, boxW * 0.6, cap, 96) * (opts.sizeScale || 1);
-  // the floor is low on purpose: a small Arabic line inside the balloon always
-  // beats English left visible
+  let start = Math.min(availH * 0.8, boxW * 0.6, cap, 96) * (opts.sizeScale || 1);
   const floor = 4;
-  let size = floor;
+  let size = 0;
   let lines = [];
   for (let s = start; s >= floor; s -= 0.5) {
     apply(s);
-    const ls = wrapLines(ctx, text, boxW);
+    const ls = span ? wrapShaped(s) : wrapLines(ctx, text, boxW);
     if (fits(ls, s)) { size = s; lines = ls; break; }
   }
-
   if (!lines.length) {
-    // nothing fit: use the smallest readable size and let it spill a little
-    // a single short line still gets its Arabic: the floor drops for one line so
-    // a small box is filled rather than skipped, and the caller leaves the
-    // balloon in English if even this does not fit
+    // inside a balloon nothing is ever drawn that does not fit the paper: the
+    // block is refused and stays in English, with a reason in the record
+    if (span) return null;
+    // no mask (lettering on the artwork): the old fallback stands
     const oneLine = (block.lines || []).length <= 1;
     size = opts.mode === 'overflow' ? Math.max(11, Math.min(boxH * 0.45, 22)) : (oneLine ? 3.5 : 4);
     apply(size);
     lines = wrapLines(ctx, text, boxW * (opts.mode === 'overflow' ? 1.25 : 1));
   }
-
-  return { size, lines, lineHeight: size * LINE_HEIGHT, widths: lines.map((l) => ctx.measureText(l).width) };
+  const lh = size * LINE_HEIGHT;
+  const centers = span ? lines.map((l, i) => { const s = span(i, lines.length, size); return s ? s.cx : null; }) : null;
+  const topY = span ? (span.top + span.bottom) / 2 - (lines.length * lh) / 2 : null;
+  return { size, lines, lineHeight: lh, widths: lines.map((l) => ctx.measureText(l).width), centers, topY };
 }
 
 function familyOf(font) {
@@ -1560,6 +1645,7 @@ function coversBox(layout, bb, clip) {
 
 function drawBlock(ctx, block, opts) {
   opts = { ...opts, target: (opts && opts.target) || targetLang() };
+  if (block._span) opts = { ...opts, span: block._span };
   if (!isDrawable(block.text, block.latin, opts.target)) return null;
   const layout = layoutBlock(ctx, block, opts);
   if (!layout) return null;
@@ -1567,7 +1653,7 @@ function drawBlock(ctx, block, opts) {
   const cx = (bb.x0 + bb.x1) / 2;
   const boxH = bb.y1 - bb.y0;
   const totalH = layout.lines.length * layout.lineHeight;
-  const top = bb.y0 + Math.max(0, (boxH - totalH) / 2);
+  const top = layout.topY != null ? layout.topY : bb.y0 + Math.max(0, (boxH - totalH) / 2);
 
   ctx.save();
   // a block is drawn only inside the balloon it came from: Arabic can never
@@ -1584,7 +1670,8 @@ function drawBlock(ctx, block, opts) {
   const font = FONTS[opts.font] || FONTS.cairo;
   ctx.font = `${(block.latin || opts.target === 'fr') ? 700 : font.weight} ${layout.size}px ${(block.latin || opts.target === 'fr') ? LATIN_FAMILY : font.family}`;
   layout.lines.forEach((line, i) => {
-    ctx.fillText(line, cx, top + layout.lineHeight * (i + 0.5));
+    const lx = (layout.centers && layout.centers[i] != null) ? layout.centers[i] : cx;
+    ctx.fillText(line, lx, top + layout.lineHeight * (i + 0.5));
   });
   ctx.restore();
 
@@ -4837,6 +4924,7 @@ function paintOverlay(page, canvas, bitmap) {
     if (clash) { st.overlap += 1; pg.english.push({ why: 'inside a balloon already painted', text: String(b.srcText || '').slice(0, 60) }); continue; }
     // the fill is the balloon's own paper, pixel for pixel: no shape is drawn
     const mask = balloonMask(bitmap, box, { allowFull: !b.balloon, tb: b.bbox });
+    if (mask) { try { b._span = paperSpan(mask, box); } catch { b._span = null; } }
     if (!mask) { st.noMask += 1; pg.english.push({ why: 'no paper under the text', text: String(b.srcText || '').slice(0, 60) }); continue; }
     // Before anything is erased: would the Arabic really replace this box? A
     // layout that fills only a corner of it is a fragment on top of the English,
@@ -4852,7 +4940,12 @@ function paintOverlay(page, canvas, bitmap) {
       b.textBox = { x0: tb.x + padX, y0: tb.y + padY, x1: tb.x + tb.w - padX, y1: tb.y + tb.h - padY };
     }
     {
-      const pre = layoutBlock(ctx, b, { font: S.settings.font, mode: S.settings.layout, target: targetLang() });
+      const pre = layoutBlock(ctx, b, { font: S.settings.font, mode: S.settings.layout, target: targetLang(), span: b._span });
+      if (!pre) {
+        st.nofit = (st.nofit || 0) + 1;
+        pg.english.push({ why: 'the translation does not fit the balloon', text: String(b.srcText || '').slice(0, 60) });
+        continue;
+      }
       if (!coversBox(pre, b.bbox, b.clip)) {
         st.fragment = (st.fragment || 0) + 1;
         pg.english.push({ why: 'translation too small for the box', text: String(b.srcText || '').slice(0, 60) });
