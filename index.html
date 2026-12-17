@@ -1448,7 +1448,7 @@ function wrapLines(ctx, text, maxW) {
 function layoutBlock(ctx, block, opts) {
   const text = (block.text || '').trim();
   if (!text) return null;
-  const bb = block.bbox;
+  const bb = block.textBox || block.bbox;
   const boxW = Math.max(16, (bb.x1 - bb.x0) * 0.95);
   const boxH = Math.max(10, bb.y1 - bb.y0);
   const font = FONTS[opts.font] || FONTS.cairo;
@@ -3184,7 +3184,7 @@ const STORE = 'pages';
 // stored pages wrong. A stored page from an older pipeline is not a cache hit,
 // it is a stale answer that makes every fix look broken on his phone, so the
 // version is part of the key and a mismatch wipes the store.
-const CACHE_VERSION = 27;
+const CACHE_VERSION = 28;
 const VERSION_KEY = '__v';
 
 let dbPromise = null;
@@ -4463,6 +4463,87 @@ function balloonMask(bitmap, box, opts = {}) {
   };
 }
 
+// A paper flood can escape a balloon into a white page background, and then the
+// region runs to the edges of the box. A balloon is enclosed, so a region that
+// reaches three or more borders is not the balloon: retry with a stricter paper
+// test and keep the largest enclosed region. Measured on Solo Leveling page 27:
+// cover 0.00 -> 0.94, leftover 0.246, artwork 0 pixels changed outside the blocks.
+const balloonMaskBase = balloonMask;
+balloonMask = function balloonMaskEnclosed(bitmap, box, opts) {
+  const first = balloonMaskBase(bitmap, box, opts);
+  if (!first || !first.box) return first;
+  const pb = first.box;
+  let touches = 0;
+  if (pb.x0 <= box.x + 1) touches += 1;
+  if (pb.y0 <= box.y + 1) touches += 1;
+  if (pb.x1 >= box.x + box.w - 1) touches += 1;
+  if (pb.y1 >= box.y + box.h - 1) touches += 1;
+  if (touches < 3) return first;
+  const pad = 2;
+  const x = Math.max(0, Math.round(box.x) + pad);
+  const y = Math.max(0, Math.round(box.y) + pad);
+  const w = Math.max(8, Math.round(box.w) - pad * 2);
+  const h = Math.max(8, Math.round(box.h) - pad * 2);
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(bitmap, x, y, w, h, 0, 0, w, h);
+  let d;
+  try { d = g.getImageData(0, 0, w, h).data; } catch (e) { return first; }
+  const paperAll = new Uint8Array(w * h);
+  let kept = 0;
+  for (let yy = 0; yy < h; yy += 1) {
+    for (let xx = 0; xx < w; xx += 1) {
+      const i = (yy * w + xx) * 4;
+      const r = d[i], gg = d[i + 1], bb = d[i + 2];
+      const lum = 0.299 * r + 0.587 * gg + 0.114 * bb;
+      if (lum >= 236 && Math.max(r, gg, bb) - Math.min(r, gg, bb) <= 12) { paperAll[yy * w + xx] = 1; kept += 1; }
+    }
+  }
+  if (kept < 240) return first;
+  const seen = new Uint8Array(w * h);
+  let bestN = 0, best = null;
+  for (let s = 0; s < paperAll.length; s += 1) {
+    if (!paperAll[s] || seen[s]) continue;
+    const comp = [];
+    const st = [s];
+    seen[s] = 1;
+    while (st.length) {
+      const q = st.pop();
+      comp.push(q);
+      const qx = q % w, qy = (q / w) | 0;
+      if (qx > 0 && paperAll[q - 1] && !seen[q - 1]) { seen[q - 1] = 1; st.push(q - 1); }
+      if (qx < w - 1 && paperAll[q + 1] && !seen[q + 1]) { seen[q + 1] = 1; st.push(q + 1); }
+      if (qy > 0 && paperAll[q - w] && !seen[q - w]) { seen[q - w] = 1; st.push(q - w); }
+      if (qy < h - 1 && paperAll[q + w] && !seen[q + w]) { seen[q + w] = 1; st.push(q + w); }
+    }
+    if (comp.length > bestN) { bestN = comp.length; best = comp; }
+  }
+  if (!best) return first;
+  const filled = new Uint8Array(w * h);
+  for (let bi = 0; bi < best.length; bi += 1) filled[best[bi]] = 1;
+  for (let yy = 0; yy < h; yy += 1) {
+    let f1 = -1, l1 = -1;
+    for (let xx = 0; xx < w; xx += 1) if (filled[yy * w + xx]) { if (f1 < 0) f1 = xx; l1 = xx; }
+    if (f1 >= 0) for (let xx = f1; xx <= l1; xx += 1) filled[yy * w + xx] = 1;
+  }
+  for (let xx = 0; xx < w; xx += 1) {
+    let f1 = -1, l1 = -1;
+    for (let yy = 0; yy < h; yy += 1) if (filled[yy * w + xx]) { if (f1 < 0) f1 = yy; l1 = yy; }
+    if (f1 >= 0) for (let yy = f1; yy <= l1; yy += 1) filled[yy * w + xx] = 1;
+  }
+  const c2 = document.createElement("canvas");
+  c2.width = w; c2.height = h;
+  const g2 = c2.getContext("2d", { willReadFrequently: true });
+  const out2 = g2.createImageData(w, h);
+  for (let i = 0; i < w * h; i += 1) {
+    const i4 = i * 4;
+    if (filled[i]) { out2.data[i4] = 255; out2.data[i4 + 1] = 255; out2.data[i4 + 2] = 255; out2.data[i4 + 3] = 255; }
+  }
+  g2.putImageData(out2, 0, 0);
+  return { canvas: c2, paper: bestN, box: { x0: x, y0: y, x1: x + w, y1: y + h } };
+};
+
 function inkCount(ctx, box) {
   const x = Math.max(0, Math.floor(box.x));
   const y = Math.max(0, Math.floor(box.y));
@@ -4737,6 +4818,15 @@ function paintOverlay(page, canvas, bitmap) {
     // layout that fills only a corner of it is a fragment on top of the English,
     // so the English is left untouched instead. This is checked before the fill
     // because the fill is irreversible.
+    // a balloon the device model read whole is laid out inside the balloon,
+    // inset from its paper edge, so the Arabic sits within the shape instead of
+    // running into the outline
+    if (b.reader === "local" && !b.textBox) {
+      const tb = b.clip || { x: b.bbox.x0, y: b.bbox.y0, w: b.bbox.x1 - b.bbox.x0, h: b.bbox.y1 - b.bbox.y0 };
+      const padX = Math.round(tb.w * 0.075);
+      const padY = Math.round(tb.h * 0.04);
+      b.textBox = { x0: tb.x + padX, y0: tb.y + padY, x1: tb.x + tb.w - padX, y1: tb.y + tb.h - padY };
+    }
     {
       const pre = layoutBlock(ctx, b, { font: S.settings.font, mode: S.settings.layout, target: targetLang() });
       if (!coversBox(pre, b.bbox, b.clip)) {
@@ -5136,6 +5226,21 @@ async function processPage(page, { useModel = true } = {}) {
     });
     lines = result.lines;
     balloonBoxes = result.balloonBoxes || [];
+    // the reading model on the device: it finds every line of lettering on the
+    // page and reads it. The lines are kept on the page and matched to the
+    // balloons after the blocks are built, so a balloon the page reader read
+    // short is replaced by the model read of the whole balloon.
+    if (LOCAL.ready && !page.localDone) {
+      page.localDone = true;
+      try {
+        const local = await withTimeout(localReadPage(page.bitmap), 45000, "reading model");
+        page.localLines = local.lines;
+        page.localMs = local.ms;
+        console.log("[local] page " + page.id + " read " + local.lines.length + " line(s) in " + local.ms.total + "ms");
+      } catch (e) {
+        console.warn("[local] reading model skipped:", e && e.message);
+      }
+    }
     // a second reading pass over unread balloons was tried here and removed: it
     // read bright patches of the drawing as lettering, and the Arabic it produced
     // landed on the artwork on page 5. The reading stage needs a shape test, not
@@ -5244,8 +5349,15 @@ async function processPage(page, { useModel = true } = {}) {
   // else looks at the text
   for (const b of blocks) {
     if (b.srcText) b.srcText = cleanReaderDigits(String(b.srcText).replace(/\s*\|\s*/g, ' ').replace(/\s+/g, ' ').trim());
-    for (const l of b.lines || []) {
-      if (l.text) l.text = String(l.text).replace(/\s*\|\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  // a reading that looks wrong is never translated: a capital-and-digit run
+  // like O00 is not a word anyone said, and a confident wrong sentence is worse
+  // than an English one
+  for (const b of blocks) {
+    const src = String(b.srcText || "");
+    if (/\b[A-Z]{1,}[0-9]{2,}[A-Z0-9]*\b/.test(src) || /\b[0-9]{2,}[A-Z]{2,}\b/.test(src)) {
+      b.latin = true;
+      b.why = "the reading looks wrong";
     }
   }
   // Only a box that sits inside a confirmed white balloon may ever be painted
@@ -5354,6 +5466,37 @@ async function processPage(page, { useModel = true } = {}) {
     b.clip = box
       ? { x: box.x, y: box.y, w: box.w, h: box.h }
       : (m ? { x: b.bbox.x0, y: b.bbox.y0, w: b.bbox.x1 - b.bbox.x0, h: b.bbox.y1 - b.bbox.y0 } : null);
+  }
+  // where the device model read more of a balloon than the page reader did, its
+  // reading replaces the block: the balloon is then read whole before anything
+  // is translated or erased, which is what the leftover-ink rule checks
+  if (LOCAL.ready && page.localLines && page.localLines.length) {
+    let replacedLocal = 0;
+    for (const b of blocks) {
+      const clip = b.clip;
+      if (!clip || b.latin) continue;
+      const inside = (l) => {
+        const cx = (l.bbox.x0 + l.bbox.x1) / 2;
+        const cy = (l.bbox.y0 + l.bbox.y1) / 2;
+        return cx > clip.x && cx < clip.x + clip.w && cy > clip.y && cy < clip.y + clip.h;
+      };
+      const ours = page.localLines.filter(inside);
+      if (!ours.length) continue;
+      const span = (arr) => {
+        if (!arr.length) return 0;
+        const top = Math.min.apply(null, arr.map((l) => l.bbox.y0));
+        const bot = Math.max.apply(null, arr.map((l) => l.bbox.y1));
+        return (bot - top) / Math.max(1, clip.h);
+      };
+      if (span(ours) <= span(b.lines || []) + 0.05) continue;
+      b.lines = ours.map((l) => ({ bbox: l.bbox, text: l.text, confidence: l.confidence, reader: "local" }));
+      b.srcText = ours.map((l) => l.text).join(" ").split(" ").filter(Boolean).join(" ");
+      b.reader = "local";
+      b.text = "";
+      replacedLocal += 1;
+    }
+    page.localReplaced = replacedLocal;
+    if (replacedLocal) console.log("[local] page " + page.id + " model read replaced " + replacedLocal + " block(s)");
   }
   // the reader can split one balloon into several blocks, and then one piece of
   // speech becomes two translations: half Arabic, half English in the same
@@ -6288,6 +6431,246 @@ const PAGE_TIMEOUT_MS = 180000;
 // heuristic path runs instead, and the model stays off for the session so no
 // other page pays the same cost.
 const PAGE_BUDGET_MS = 25000;
+const LOCAL_BASE = 'https://huggingface.co/nathanfhh/PaddleOCR-ONNX/resolve/main/';
+const LOCAL_CACHE = 'local-reader-v1';
+const LOCAL = { det: null, rec: null, dict: null, loading: null, ready: false, failed: false, status: 'not started', bytes: 0, ms: {} };
+async function localFetchBuffer(url) {
+  try {
+    if ('caches' in window) {
+      const cache = await caches.open(LOCAL_CACHE);
+      const hit = await cache.match(url);
+      if (hit) return new Uint8Array(await hit.arrayBuffer());
+      const res = await fetch(url);
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        try { await cache.put(url, new Response(buf.slice(0), { headers: { 'content-type': 'application/octet-stream' } })); } catch (e) {}
+        return new Uint8Array(buf);
+      }
+    }
+  } catch (e) {}
+  const res2 = await fetch(url);
+  if (!res2.ok) throw new Error('reading model download failed (' + res2.status + ')');
+  return new Uint8Array(await res2.arrayBuffer());
+}
+async function localReaderLoad(onStatus) {
+  const say = typeof onStatus === 'function' ? onStatus : function () {};
+  if (LOCAL.ready) return LOCAL;
+  if (LOCAL.failed) throw new Error('the reading model is unavailable on this device');
+  if (LOCAL.loading) return LOCAL.loading;
+  LOCAL.loading = (async function () {
+    const set = function (msg) { LOCAL.status = msg; try { say(msg); } catch (e) {} };
+    if (typeof ort === 'undefined') throw new Error('the reading runtime did not load');
+    const t0 = performance.now();
+    set('Reading model: detector');
+    const detBuf = await localFetchBuffer(LOCAL_BASE + 'PP-OCRv5_mobile_det.onnx');
+    LOCAL.det = await ort.InferenceSession.create(detBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+    LOCAL.bytes += detBuf.byteLength;
+    set('Reading model: recogniser');
+    const recBuf = await localFetchBuffer(LOCAL_BASE + 'PP-OCRv5_mobile_rec.onnx');
+    LOCAL.rec = await ort.InferenceSession.create(recBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+    LOCAL.bytes += recBuf.byteLength;
+    set('Reading model: dictionary');
+    const dictText = new TextDecoder().decode(await localFetchBuffer(LOCAL_BASE + 'ppocrv5_dict.txt'));
+    LOCAL.dict = dictText.split(/\r?\n/);
+    LOCAL.ready = true;
+    LOCAL.ms.load = Math.round(performance.now() - t0);
+    set('Reading model ready');
+    return LOCAL;
+  })().catch(function (e) { LOCAL.failed = true; LOCAL.loading = null; throw e; });
+  return LOCAL.loading;
+}
+async function localDetect(bitmap) {
+  const long = Math.max(bitmap.width, bitmap.height);
+  const scale = Math.min(1, 960 / long);
+  const W = Math.max(32, Math.round((bitmap.width * scale) / 32) * 32);
+  const H = Math.max(32, Math.round((bitmap.height * scale) / 32) * 32);
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(bitmap, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data;
+  const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+  const inp = new Float32Array(3 * W * H);
+  for (let i = 0; i < W * H; i += 1) {
+    inp[i] = (d[i * 4] / 255 - mean[0]) / std[0];
+    inp[W * H + i] = (d[i * 4 + 1] / 255 - mean[1]) / std[1];
+    inp[2 * W * H + i] = (d[i * 4 + 2] / 255 - mean[2]) / std[2];
+  }
+  const feeds = {};
+  feeds[LOCAL.det.inputNames[0]] = new ort.Tensor('float32', inp, [1, 3, H, W]);
+  const t1 = performance.now();
+  const res = await LOCAL.det.run(feeds);
+  const ms = Math.round(performance.now() - t1);
+  const o = res[LOCAL.det.outputNames[0]];
+  const prob = o.data, oh = o.dims[2], ow = o.dims[3];
+  const TH = 0.3, seen = new Uint8Array(ow * oh), boxes = [];
+  for (let y = 0; y < oh; y += 1) {
+    for (let x = 0; x < ow; x += 1) {
+      const idx = y * ow + x;
+      if (seen[idx] || prob[idx] < TH) continue;
+      const stack = [idx];
+      seen[idx] = 1;
+      let minX = x, maxX = x, minY = y, maxY = y, cnt = 0;
+      while (stack.length) {
+        const q = stack.pop();
+        const qx = q % ow, qy = (q / ow) | 0;
+        cnt += 1;
+        if (qx < minX) minX = qx;
+        if (qx > maxX) maxX = qx;
+        if (qy < minY) minY = qy;
+        if (qy > maxY) maxY = qy;
+        const nb = [q - 1, q + 1, q - ow, q + ow];
+        for (let ni = 0; ni < nb.length; ni += 1) {
+          const k = nb[ni];
+          if (k < 0 || k >= prob.length) continue;
+          if (Math.abs((k % ow) - qx) > 1) continue;
+          if (!seen[k] && prob[k] >= TH) { seen[k] = 1; stack.push(k); }
+        }
+      }
+      if (cnt > 40) boxes.push({ x0: minX, y0: minY, x1: maxX, y1: maxY });
+    }
+  }
+  const sx = bitmap.width / ow, sy = bitmap.height / oh;
+  return { ms: ms, lines: boxes.map(function (b) { return { x0: b.x0 * sx, y0: b.y0 * sy, x1: (b.x1 + 1) * sx, y1: (b.y1 + 1) * sy }; }).sort(function (a, b) { return a.y0 - b.y0; }) };
+}
+async function localReadLine(bitmap, box) {
+  const pad = 2;
+  const x = Math.max(0, Math.floor(box.x0) - pad);
+  const y = Math.max(0, Math.floor(box.y0) - pad);
+  const w = Math.min(bitmap.width - x, Math.ceil(box.x1 - box.x0) + pad * 2);
+  const h = Math.min(bitmap.height - y, Math.ceil(box.y1 - box.y0) + pad * 2);
+  if (w < 6 || h < 6) return { text: '', conf: 0 };
+  const H = 48;
+  const scale = H / h;
+  const W = Math.max(16, Math.min(1600, Math.round((w * scale) / 8) * 8));
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(bitmap, x, y, w, h, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data;
+  // where the words end, read off the picture: a wide blank column inside the
+  // line. The recogniser's dictionary has no space, so this is where the space
+  // comes from; the timing pause below is the second opinion.
+  const col = new Uint8Array(W);
+  for (let xx = 0; xx < W; xx += 1) {
+    let ink = 0;
+    for (let yy = 0; yy < H; yy += 1) {
+      const i = (yy * W + xx) * 4;
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      if (lum < 140) ink += 1;
+    }
+    col[xx] = ink;
+  }
+  let firstInk = -1, lastInk = -1;
+  for (let xx = 0; xx < W; xx += 1) { if (col[xx]) { if (firstInk < 0) firstInk = xx; lastInk = xx; } }
+  const gaps = [], gapAt = [];
+  let run = 0, runStart = 0;
+  for (let xx = Math.max(0, firstInk); xx <= lastInk; xx += 1) {
+    if (!col[xx]) { if (!run) runStart = xx; run += 1; }
+    else { if (run) { gaps.push(run); gapAt.push(runStart + run / 2); run = 0; } }
+  }
+  const sortedGaps = gaps.slice().sort(function (a, b) { return a - b; });
+  const medGap = sortedGaps.length ? sortedGaps[Math.floor(sortedGaps.length / 2)] : 1;
+  const cutGap = Math.max(5, medGap * 2.2);
+  const wordGapX = [];
+  for (let i = 0; i < gaps.length; i += 1) if (gaps[i] >= cutGap) wordGapX.push(gapAt[i]);
+  const inp = new Float32Array(3 * W * H);
+  for (let i = 0; i < W * H; i += 1) {
+    inp[i] = (d[i * 4] / 255 - 0.5) / 0.5;
+    inp[W * H + i] = (d[i * 4 + 1] / 255 - 0.5) / 0.5;
+    inp[2 * W * H + i] = (d[i * 4 + 2] / 255 - 0.5) / 0.5;
+  }
+  const feeds = {};
+  feeds[LOCAL.rec.inputNames[0]] = new ort.Tensor('float32', inp, [1, 3, H, W]);
+  const res = await LOCAL.rec.run(feeds);
+  const o = res[LOCAL.rec.outputNames[0]];
+  const T = o.dims[1], C = o.dims[2], data = o.data;
+  let prev = -1;
+  const chars = [], scores = [], ts = [];
+  for (let t = 0; t < T; t += 1) {
+    let best = 0, bi = 0;
+    for (let cix = 0; cix < C; cix += 1) {
+      const v = data[t * C + cix];
+      if (v > best) { best = v; bi = cix; }
+    }
+    if (bi !== 0 && bi !== prev) { chars.push(LOCAL.dict[bi - 1] || ''); scores.push(best); ts.push(t); }
+    prev = bi;
+  }
+  const cgaps = [];
+  for (let i = 1; i < ts.length; i += 1) cgaps.push(ts[i] - ts[i - 1]);
+  const csorted = cgaps.slice().sort(function (a, b) { return a - b; });
+  const cmed = csorted.length ? csorted[Math.floor(csorted.length / 2)] : 1;
+  const ccut = Math.max(2, cmed * 1.5);
+  const spaceTs = wordGapX.map(function (px) { return Math.round((px / W) * T); });
+  let joined = '';
+  for (let i = 0; i < chars.length; i += 1) {
+    if (i > 0) {
+      const tPrev = ts[i - 1], tNow = ts[i];
+      let isSpace = false;
+      for (let si = 0; si < spaceTs.length; si += 1) { const st = spaceTs[si]; if (st > tPrev && st <= tNow) { isSpace = true; break; } }
+      if (!isSpace && (tNow - tPrev) >= ccut) isSpace = true;
+      if (isSpace) joined += ' ';
+    }
+    joined += chars[i];
+  }
+  const text = joined.trim();
+  const conf = scores.length ? scores.reduce(function (a, b) { return a + b; }, 0) / scores.length : 0;
+  return { text: text, conf: conf, gaps: wordGapX.length };
+}
+function localGroupLines(lines) {
+  const groups = [];
+  const sorted = lines.slice().sort(function (a, b) { return a.y0 - b.y0; });
+  for (let i = 0; i < sorted.length; i += 1) {
+    const l = sorted[i];
+    const h = Math.max(6, l.y1 - l.y0);
+    let placed = false;
+    for (let gi = 0; gi < groups.length && !placed; gi += 1) {
+      const gr = groups[gi];
+      const last = gr[gr.length - 1];
+      const gap = l.y0 - last.y1;
+      const ov = Math.min(last.x1, l.x1) - Math.max(last.x0, l.x0);
+      const minW = Math.min(last.x1 - last.x0, l.x1 - l.x0);
+      if (gap < h * 1.9 && ov > minW * 0.35) { gr.push(l); placed = true; }
+    }
+    if (!placed) groups.push([l]);
+  }
+  return groups.map(function (gr) {
+    return {
+      x0: Math.min.apply(null, gr.map(function (l) { return l.x0; })),
+      y0: Math.min.apply(null, gr.map(function (l) { return l.y0; })),
+      x1: Math.max.apply(null, gr.map(function (l) { return l.x1; })),
+      y1: Math.max.apply(null, gr.map(function (l) { return l.y1; })),
+      lines: gr,
+    };
+  });
+}
+async function localReadPage(bitmap) {
+  await localReaderLoad();
+  const t0 = performance.now();
+  const det = await localDetect(bitmap);
+  const lines = [];
+  for (let i = 0; i < det.lines.length; i += 1) {
+    const box = det.lines[i];
+    const r = await localReadLine(bitmap, box);
+    if (r.text) lines.push({ bbox: box, text: r.text, confidence: Math.round(r.conf * 100) });
+  }
+  const groups = localGroupLines(lines.map(function (l) { return l.bbox; }));
+  return { lines: lines, groups: groups, ms: { detect: det.ms, total: Math.round(performance.now() - t0) } };
+}
+
+setTimeout(function () { localReaderLoad(function () {}).catch(function () {}); }, 2000);
+(function deviceNote() {
+  const el = document.createElement("div");
+  el.id = "device-note";
+  el.style.cssText = "position:fixed;left:8px;bottom:8px;z-index:2147483000;font:11px/1.35 system-ui,sans-serif;color:#2b2b2b;background:rgba(255,255,255,.94);border:1px solid #d9d9d9;border-radius:8px;padding:4px 9px;pointer-events:none;direction:ltr;text-align:left";
+  const paint = function () {
+    const state = LOCAL.ready ? "ready" : (LOCAL.failed ? "unavailable" : (LOCAL.status || "not started"));
+    el.textContent = "Reading on your device \u00b7 " + state;
+  };
+  const mount = function () { try { document.body.appendChild(el); paint(); setInterval(paint, 1000); } catch (e) {} };
+  if (document.body) mount(); else document.addEventListener("DOMContentLoaded", mount);
+})();
 const ML = { modelDown: false, hardFails: 0, modelFails: 0, dead: false };
 
 async function runPage(page) {
