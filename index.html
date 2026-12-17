@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v61.20261217.1745';
+    var BUILD = 'v62.20261217.1925';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -2271,6 +2271,31 @@ async function setPsm(worker, psm) {
     tessedit_pageseg_mode: String(psm),
     preserve_interword_spaces: '1',
   });
+}
+
+// Rows that actually carry letters inside a line box. Page 26: tesseract gave a
+// 77 px box around 24 px of text by grouping the balloon outline and the tail
+// into the line, then read the border as "ral" and "fh".
+function inkBandRatio(image, box) {
+  try {
+    const x = Math.max(0, Math.floor(box.x0));
+    const y = Math.max(0, Math.floor(box.y0));
+    const w = Math.min(image.width - x, Math.ceil(box.x1 - box.x0));
+    const h = Math.min(image.height - y, Math.ceil(box.y1 - box.y0));
+    if (w < 6 || h < 10) return null;
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.drawImage(image, x, y, w, h, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data;
+    const rows = new Array(h).fill(0);
+    for (let yy = 0; yy < h; yy += 1) { let n = 0; for (let xx = 0; xx < w; xx += 1) { const i = (yy * w + xx) * 4; const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; if (lum < 160) n += 1; } rows[yy] = n; }
+    const mx = Math.max.apply(null, rows);
+    if (!mx) return null;
+    const thr = Math.max(2, mx * 0.25);
+    let band = 0;
+    for (let yy = 0; yy < h; yy += 1) if (rows[yy] >= thr) band += 1;
+    return band / h;
+  } catch (e) { return null; }
 }
 
 async function recognizeLines(worker, image, { minConfidence = 50, minLetters = 3 } = {}) {
@@ -5627,7 +5652,19 @@ async function processPage(page, { useModel = true } = {}) {
         const bot = Math.max.apply(null, arr.map((l) => l.bbox.y1));
         return (bot - top) / Math.max(1, clip.h);
       };
-      if (span(ours) <= span(b.lines || []) + 0.05) continue;
+      // Targeted routing: the device model takes a balloon over when the page
+      // reader read it badly. Measured 17/12 on page 26 - tesseract grouped the
+      // balloon outline into the line (77 px box, 24 px of text) and read it as
+      // "ral MY WEEE", while the model read "MY WIEE'S PREGNANT WITH O R SECOND"
+      // and the balloon then said زوجتي instead of طفلتي. A loose line box is the
+      // signature of that failure, so it is the trigger: routing every balloon to
+      // the model instead cost 6 pages (38 fully drawn vs 44).
+      let loose = false;
+      try {
+        for (const ln of (b.lines || [])) { const rr = inkBandRatio(bitmap, ln.bbox); if (rr !== null && rr < 0.7) { loose = true; break; } }
+      } catch (e) { loose = false; }
+      if (!loose) continue;
+      if (ours.length < (b.lines || []).length) continue;
       b.lines = ours.map((l) => ({ bbox: l.bbox, text: l.text, confidence: l.confidence, reader: "local" }));
       b.srcText = ours.map((l) => l.text).join(" ").split(" ").filter(Boolean).join(" ");
       b.reader = "local";
