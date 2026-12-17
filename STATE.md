@@ -6,6 +6,15 @@ In Ryad's words, through main, 17/12 10:26:
 
 What that means in the code: the block's box is the balloon, the read is every line the on-device model found inside that balloon, and `balloonLeftoverInk` (limit 0.25) decides whether the balloon was read whole. A balloon that was read short stays in English.
 
+## Rule added 17/12 14:45: text never crosses the balloon outline
+
+A line of text must fit inside the balloon's paper **at the height where that line is drawn**, not inside the clip rectangle. If it does not fit: wrap it tighter, then shrink the font, then refuse the block with the reason "the translation does not fit the balloon". It never spills.
+
+Why: page 26's right balloon had a 396 px wide rectangular box. The Arabic was laid out as four lines of 299, 292, 293 and 73 px, all inside that box, so every existing check passed - but the balloon is an ellipse, and at the height of the third line its paper was narrower than 293 px. The glyphs crossed the outline and the line was cut mid-word. A spill test against the rectangle never fires, because the spill is against the shape.
+
+How: `paperSpan(mask, box)` reads the paper mask row by row (alpha > 250) and returns, for a line index, line count and font size, the narrowest paper width in that line's band and the paper's centre at that band. `layoutBlock` wraps each line to that width; `drawBlock` centres each line on that centre. Blocks with no mask (lettering on the artwork) keep the old fallback, since there is no shape to fit.
+
+Measured, chapter 1, 63 pages, both builds: drawn count identical page for page (43 fully, 10 partly, 2 sound-effect only, 8 with no lettering). Font sizes with the shape fit off: min 14, p10 27, median 43, p90 64, max 118, four under 20 px. With it on: min 17, p10 31, median 39, p90 53, max 96, two under 20 px. The floor rose and the ceiling fell: it is not a shrink-to-fit. Deployed 17/12 15:04.
 ---
 
 # State
