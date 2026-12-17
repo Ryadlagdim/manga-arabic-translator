@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v58.20261217.1310';
+    var BUILD = 'v58.20261217.1352';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -5839,9 +5839,25 @@ async function processPage(page, { useModel = true } = {}) {
         }
       }
     }
+    // 5. a translation that keeps a scrap of the original in Latin (a garbled name,
+    // "~~") is not a failed translation: strip the Latin scraps and keep the Arabic.
+    // Measured on page 42: the engine answers "~~ HUHZ أوه، مرحبا..." and the junk
+    // filter threw the whole answer away because of the "~~ HUHZ" in front of it.
+    {
+      const left = blocks.filter((b) => b.latin && b.why === "the translator returned nothing");
+      if (left.length) {
+        const m5 = await translateAll(left.map((b) => b.srcText), { provider: "auto", source: "en", target: targetLang(), shouldStop: () => S.stop });
+        for (const b of left) {
+          const tr = m5.get(b.srcText);
+          if (!tr) continue;
+          const arabic = String(tr).replace(/[A-Za-z~_|]+/g, " ").replace(/[ 	]+/g, " ").trim();
+          if (arabic && (targetLang() === "fr" ? isLatinSafe(arabic) : !looksLikeJunk(arabic))) { b.text = arabic; b.latin = false; b.why = ""; failed -= 1; }
+        }
+      }
+    }
     // every block came back as junk: redraw the original lettering and finish
     // the page. A chapter must never stall on one bad page.
-    if (failed === paintable.length) page.path = 'original';
+    if (failed === paintable.length) page.path = "original";
   }
 
   // 4. set the Arabic on the overlay, over the untouched image
@@ -5857,9 +5873,12 @@ async function processPage(page, { useModel = true } = {}) {
   if (page.resultURL) { URL.revokeObjectURL(page.resultURL); page.resultURL = null; }
   page.progress = 1;
   page.status = 'done';
+  const refusedAll = blocks.length && failed === blocks.length && blocks.every((b) => b.why === "the translator returned nothing");
   page.stage = blocks.length
-    ? `${blocks.length} bubble${blocks.length === 1 ? '' : 's'}${failed ? ` · ${failed} kept in English` : ''}`
-    : 'No text found';
+    ? (refusedAll
+      ? `The translation service refused this page · ${blocks.length} kept in English`
+      : `${blocks.length} bubble${blocks.length === 1 ? "" : "s"}${failed ? ` · ${failed} kept in English` : ""}`)
+    : "No text found";
   page.ms = Math.round(performance.now() - tStart);
   if (page.diag) { page.diag.ms = page.ms; page.diag.blocks = paintable.length; }
   page.bitmap?.close?.();
