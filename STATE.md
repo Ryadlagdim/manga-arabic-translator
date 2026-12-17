@@ -1,3 +1,13 @@
+# The rule that outranks everything else in this file
+
+In Ryad's words, through main, 17/12 10:26:
+
+> the erase may cover the balloon's paper only when the read covers every line in that balloon. The test for that is the leftover-ink rule you already have - if lettering remains outside what was read, the block is refused, not partially erased. So it is not "erase the balloon because the translation is now bigger", it is "erase the balloon only when we are replacing everything in it, and refuse otherwise".
+
+What that means in the code: the block's box is the balloon, the read is every line the on-device model found inside that balloon, and `balloonLeftoverInk` (limit 0.25) decides whether the balloon was read whole. A balloon that was read short stays in English.
+
+---
+
 # State
 
 Handoff note for the next agent. Facts only.
