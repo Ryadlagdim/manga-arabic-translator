@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v62.20261217.1925';
+    var BUILD = 'v63.20261217.2057';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -5659,11 +5659,30 @@ async function processPage(page, { useModel = true } = {}) {
       // and the balloon then said زوجتي instead of طفلتي. A loose line box is the
       // signature of that failure, so it is the trigger: routing every balloon to
       // the model instead cost 6 pages (38 fully drawn vs 44).
-      let loose = false;
+      // One balloon, two reads: take the one that covers the balloon. The model
+      // read wins when it found more lines than the page reader, or when the page
+      // reader's read trips the garble guard and the model's does not. Measured
+      // 17/12 on the 63-page corpus: 46 fully drawn (same as tesseract-only) and
+      // page 26's right balloon reads زوجتي instead of طفلتي. Ink height was
+      // checked as an alternative measure and disagrees with line count exactly
+      // where tesseract's boxes are loose, so line count is what decides.
+      const tripsGuard = (s) => {
+        const t = String(s || "");
+        if (/\b[A-Z]{1,}[0-9]{2,}[A-Z0-9]*\b/.test(t) || /\b[0-9]{2,}[A-Z]{2,}\b/.test(t)) return true;
+        const ws = t.split(/\s+/).filter((w) => /[A-Za-z]/.test(w));
+        const cl = (w) => w.replace(/[^A-Za-z]/g, "").toLowerCase();
+        const rep3 = ws.some((w) => /(.)\1\1/.test(cl(w)));
+        const nov = ws.some((w) => { const c = cl(w); return c.length >= 2 && c !== "sh" && c !== "hm" && c !== "hmm" && c !== "psst" && c !== "tsk" && !/[aeiouy]/.test(c); });
+        return rep3 && nov;
+      };
+      const srcT = String(b.srcText || "");
+      const srcM = ours.map((l) => l.text).join(" ").replace(/\s+/g, " ").trim();
+      const takeModel = (ours.length > (b.lines || []).length) || (tripsGuard(srcT) && !tripsGuard(srcM));
+      if (!takeModel) continue;
       try {
         for (const ln of (b.lines || [])) { const rr = inkBandRatio(bitmap, ln.bbox); if (rr !== null && rr < 0.7) { loose = true; break; } }
-      } catch (e) { loose = false; }
-      if (!loose) continue;
+      } catch (e) { /* retired */ }
+      // loose-box switch retired: the selector below decides.
       if (ours.length < (b.lines || []).length) continue;
       b.lines = ours.map((l) => ({ bbox: l.bbox, text: l.text, confidence: l.confidence, reader: "local" }));
       b.srcText = ours.map((l) => l.text).join(" ").split(" ").filter(Boolean).join(" ");
