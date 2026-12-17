@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v58.20261217.1352';
+    var BUILD = 'v59.20261217.1610';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4897,6 +4897,27 @@ function paintOverlay(page, canvas, bitmap) {
     // a sound effect is not dialogue: lettering drawn into the art stays English by
     // his rule, and the paint path is where that decision has to be made, because a
     // later stage clears b.latin when it has a translation for the block
+    // A read with two independent signs of garble is not a read: page 26 gave
+    // "ral MY WEEE PREGNANT WITH OUR SECOND, SO HERE I AM. fh HAA" for RAOUL, MY
+    // WIFE IS PREGNANT WITH OUR SECOND CHILD, and the engine turned "WEEE" into
+    // "my daughter". A wrong word in a balloon is worse than an English one, so
+    // the block is refused here, where the decision is read, with a reason.
+    // Two signs are required on purpose: a repeated-letter word (WEEE, NOOO) or a
+    // vowel-less scrap (fh, PZ) alone is normal in manga lettering, and refusing
+    // either on its own cost 8 drawn blocks in chapter 1. Measured in one session
+    // against an unpatched control: the chapter is otherwise identical, block for
+    // block, and only this balloon changes.
+    {
+      const ws = String(b.srcText || "").split(/\s+/).filter((w) => /[A-Za-z]/.test(w));
+      const cl = (w) => w.replace(/[^A-Za-z]/g, "").toLowerCase();
+      const rep3 = ws.some((w) => /(.)\1\1/.test(cl(w)));
+      const nov = ws.some((w) => { const c = cl(w); return c.length >= 2 && c !== "sh" && c !== "hm" && c !== "hmm" && c !== "psst" && c !== "tsk" && !/[aeiouy]/.test(c); });
+      if (rep3 && nov) {
+        st.garble = (st.garble || 0) + 1;
+        pg.english.push({ why: "the read is not reliable", text: String(b.srcText || "").slice(0, 60) });
+        continue;
+      }
+    }
     const sfxKey = String(b.srcText || "").replace(/[^A-Za-z]/g, "").toUpperCase();
     if (b.latin || (sfxKey && SFX_WORDS.has(sfxKey))) {
       st.latin += 1;
