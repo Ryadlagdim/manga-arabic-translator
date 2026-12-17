@@ -190,6 +190,25 @@ On Tower of God ep1 in French under v45, page 1 is clean: both blocks are left i
 
 Earlier builds on the same chapters: webtoon v25 6 pages with English, v27 14, v28 3; manhua v25 9, v26 10, v28 4; manga v25 28, v26 28, v28 10. The manhua and black-and-white chapters were imported from local page files that did NOT transfer to this agent, so they cannot be re-measured without the files or a URL that serves them as images.
 
+## v63 (17/12 20:57) - reader selection: the read that covers the balloon wins
+
+Both readers now run on every balloon and one is chosen per balloon, instead of the old loose-box switch:
+
+    takeModel = (model lines > tesseract lines) || (guard trips on tesseract && not on the model)
+
+Measured on the local corpus (/downloads/corpus, 63 pages of Solo Leveling ch1, fixed on disk so a page that draws in one run and not the next is the code and not the network): **46 fully drawn / 7 partly / 3 nothing / 7 no lettering**, median 2.9 s, p95 4.8 s, max 5.5 s, total 180 s. Page 26's right balloon reads زوجتي instead of طفلتي.
+
+What was tried and rejected, with numbers, so it is not retried:
+- Ink-ratio routing (loose box -> model): 41 fully drawn, and it also moved the LEFT balloon of page 26 to the model, which made that translation worse ("هذه السعادة أو الخير" for "this business for good"). The ratio found the fault; it does not get a vote on which read is right.
+- Guard-only routing (tesseract unless it trips): 46, but page 26 kept a WRONG word - tesseract reads "MY WEE", a real word, so the guard never fires. A wrong word drawn is worse than a block left in English.
+- Ink HEIGHT as the coverage measure: disagrees with line count in exactly the 8 cases where tesseract's boxes are loose (4 lines / 159 px vs 5 lines / 78 px). It would keep tesseract on page 26. Line count is the measure.
+
+Known regression, recorded rather than hidden: on page 26 the coverage rule fixes the right balloon (a dropped "HAHA.." line, 4 vs 5 lines) and costs the left balloon, where tesseract's read translated better. Same page, one balloon up, one down.
+
+Also: the guard fired on 0 of 60 tesseract reads in this chapter and once on the model, so the guard clause is inert here; coverage is what does the work.
+
+Measurement rig, because it cost a whole evening: patching index.html in place with document.write does NOT replace the executing functions - the window globals survive and the old code keeps running. Verify with `processPage.toString().indexOf('takeModel')` before trusting any number. The working rig builds the patched HTML into a string and drives it in an iframe (srcdoc), so the running function's source can be checked.
+
 ## Open items
 
 - A translation that came back wrong but non-empty is stored and reused, with no way to re-ask for one block. Bumping `CACHE_TAG` clears every stored translation at once; that is the only lever and it is deliberate.
