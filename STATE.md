@@ -209,6 +209,27 @@ Also: the guard fired on 0 of 60 tesseract reads in this chapter and once on the
 
 Measurement rig, because it cost a whole evening: patching index.html in place with document.write does NOT replace the executing functions - the window globals survive and the old code keeps running. Verify with `processPage.toString().indexOf('takeModel')` before trusting any number. The working rig builds the patched HTML into a string and drives it in an iframe (srcdoc), so the running function's source can be checked.
 
+## Why 11 balloons stay in English (diagnosed 17/12 on the 63-page corpus, v63)
+
+Every one of these is a balloon left in English with a recorded reason, never a wrong sentence on the page. The reasons come from `window.__ovStats.byPage[page.id].english` at paint time.
+
+Empty pages (no balloon drawn at all):
+- 3 and 9: the single block on each is the word "HUFF", refused as a sound effect. That is the user's rule working, not a defect.
+- 7: the single block is read as "hel 22 IRS p \" - junk, and the mask found no paper under it. Guard working on a bad read.
+
+Partly drawn pages, the failing balloon each time:
+- 27 "SO EASY." - no lettering under the text.
+- 29 "MY SKILLS WEREN'T GREAT TO BEGIN WITH..." - the paper does not cover this text.
+- 34 "THE WEAKEST HDNTER OE ALL MANKIND" (garble, refused) and "Le rr Does" (paper does not cover it).
+- 36 "THE WEAKESTZI" and "PROBABLY THE WEAKEST OF LS ALL" - text in the balloon was not read.
+- 44 "WHAT HAPPENED TO YOU?" - text in the balloon was not read.
+- 49 "7. TaN" - text in the balloon was not read.
+- 58 "Sore" - no lettering under the text.
+
+Five of the nine failing balloons share "text in the balloon was not read"; the rest are paper-coverage refusals or junk reads. No single cause, so no single fix.
+
+Also measured and rejected the same night: preprocessing the input before recognition (2.5x upscale, grayscale, contrast stretch) gives 42 fully drawn instead of 46, 2.7x the time (p95 12.1 s), and puts stray slashes and a wrong word on page 26, because at that scale tesseract starts reading the balloon outline as glyphs. Upscale alone is equally bad; preprocessing only the model drops page 26 to one of two balloons. Do not retry it.
+
 ## Open items
 
 - A translation that came back wrong but non-empty is stored and reused, with no way to re-ask for one block. Bumping `CACHE_TAG` clears every stored translation at once; that is the only lever and it is deliberate.
