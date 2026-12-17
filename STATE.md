@@ -5,7 +5,7 @@ Handoff note for the next agent. Facts only.
 ## Current build
 
 - Live: https://ryadlagdim.github.io/manga-arabic-translator/ - `index.html` in this repo, single file, no build step.
-- Version in the page: `v49.20261216.1944` (sha256 `c2d9face8e57997719f11245d99d7f0a0b55ab3b96c48c64eb81dc3498e9968f`, commit `07fde55`). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
+- Version in the page: `v57.20261217.0330` (sha256 `9e57e7d549e90e2e342bcbf6b09a6760a185d4db24eab7fa32fe4615c4d3f3c7`, commit `d1bea8a`). The string is in `index.html` (`var BUILD`), the app shows it in the header chip.
 - THERE IS NO SOURCE TREE IN THIS REPO. Only `index.html` (the built bundle), `README.md`, `STATE.md`, `.nojekyll`, `worker/worker.js`. Every change is a surgical patch to `index.html` itself.
 - Deploy route that works: the browser (cloud browser, config-c is signed in to GitHub) fetches the live page, applies a list of exact find/replace pairs to that text, checks the result's sha256 against the file built locally, then sets that File on the repo's Upload files page (`input[type=file]`, id `upload-manifest-files-input`) through a DataTransfer, fills `#commit-summary-input` and clicks the "Commit changes" button. A workspace file cannot be pushed into the browser, so never try to upload a locally built file directly. GitHub Pages rebuild has been fast (under a minute) but it can lag, so poll the live sha256 rather than assuming.
 - `worker/worker.js` in this repo is STALE: the deployed Worker also serves `/text` (vision read of one balloon crop) which this copy does not have. The deployed Worker translates into Arabic only.
@@ -14,6 +14,7 @@ Handoff note for the next agent. Facts only.
 
 | version | sha256 (first 12) | what changed |
 | --- | --- | --- |
+| v57 | 9e57e7d5 | one row of lettering is one line: two line boxes that share a row are one line and the higher-confidence read wins, so a balloon stops reading "MY NAME IS MY NAME S SUNG JINWOO." and the Arabic stops repeating itself. Carries the v56 change too: the translation cache key names the engine (`v2|google|<source text>`) and a `CACHE_TAG` bump clears every stored translation at once. Stored page version 26 -> 27 so older stored pages cannot serve the doubled lines. Fresh pipeline: 82 blocks, 71 drawn, 11 kept, duplicated-line blocks 0 (was 10), duplicates 0, page 43 three lines drawn, Tower of God ep1 p5 still refused (commit `d1bea8a`) |
 | v28 | 29f05b8e | previous agent's build: fill fix, subtitle fix |
 | v29 | 68c58b0f | reader opens on page 1 (LTR default, was RTL so it read backwards); PDF export composites one page at a time, includes untranslated pages as source, names the file by language |
 | v30 | 6bae2b6f | French output language (RTL and Arabic fonts only for Arabic) |
@@ -79,6 +80,24 @@ The reference for Solo Leveling ch1 on v55 is **72 drawn of 89 blocks**, not 74 
 
 When the paper test and the layout recover those balloons properly they come back as real translations. Until then, any figure below 72 is a regression and any figure above it needs its own explanation.
 
+## A line of lettering is one line, whatever each read called it (17/12, v57)
+
+The user spotted it on page 2 of Solo Leveling ch1: the balloon read `اسمي هو اسمي سونغ جينوو.` for `MY NAME IS SUNG JINWOO.` The block held three lines - `MY NAME 15`, `MY NAME S`, `SUNG JINWOO.` - so the balloon's first line of lettering had been read twice, once with the digit guard's repair and once without. The two strings differ, so the whole-line dedupe added in v54 could not see them as one line and both were translated. The source that reached Google was already wrong (`MY NAME IS MY NAME S SUNG JINWOO.`); the translation was faithful to a wrong source.
+
+Counted across the chapter before the fix: 10 of the 67 blocks holding more than one line had a duplicated line, and 8 of those 10 were drawn, so 8 of 70 drawn balloons repeated themselves. Page 15 `سيول، كوريا الجنوبية. سيول، كوريا الجنوبية`; page 24 `يا! كيم! يا! كيم!`; page 56 lost its verb (`سنكون سنعتمد عليك`).
+
+The rule now: two line boxes that share a row are one line, and the read with the higher confidence wins. Sharing a row means the smaller box's height overlaps by more than half and its width overlaps by more than half. The lines of one balloon sit one above the other and never share a row, so the rule cannot merge two real lines. No string comparison is involved, because two reads of the same lettering never produce the same string. The letter-skeleton second pass is not built: the chapter showed no duplicate read whose boxes fail to overlap.
+
+Measured on the built file before deploying, fresh pipeline, CACHE_VERSION 27: 82 blocks, 71 drawn, 11 kept (6 paper does not cover, 3 text in the balloon was not read, 1 translator returned nothing, 1 translation too small), duplicated-line blocks 0 (was 10), block-level duplicates 0 (the page-55 pair is two real balloons, `ME TOO!` and `ME TOO.`), page 43 still holds its three lines and is drawn, Tower of God ep1 page 5 still refuses `IS HERE.` with nothing painted, phone-width render clean.
+
+**Standing rule: a block that repeats itself is worse than a block left in English, because it is confidently wrong in the user's own language.** Every future measurement quotes duplicated-line blocks next to the drawn count.
+
+## Two caches, and which number measures which (17/12, v57)
+
+- The IndexedDB store holds whole processed pages, keyed `v<CACHE_VERSION>:u:<url>`. It survives a reload, short-circuits the pipeline, and is wiped only when `CACHE_VERSION` changes (26 -> 27 in v57, because older stored pages hold the doubled lines and would make the fix look broken on the user's own device).
+- The localStorage store `manga-ar:cache:v1` holds one translation per source string. Since v57 the key is `v2|<engine>|<source text>`: `auto` resolves to `google` before the key is built, so a stored sentence names the engine that produced it, and bumping `CACHE_TAG` clears every stored translation at once.
+- A run that reports zero engine calls is measuring the page store, not the translation cache. Say which one when quoting the number.
+
 ## Counting rule, learned the hard way
 
 `window.__ovStats` accumulates across repaints of the same page, so a chapter painted twice reports twice the blocks. Every chapter number in this file must be taken with `__ovStats` reset before each page's paint, or from the v47 erase record (one entry per block per paint). The v46 report of "150 of 164" was inflated this way; the honest figure is 72 of 80.
@@ -141,6 +160,7 @@ Earlier builds on the same chapters: webtoon v25 6 pages with English, v27 14, v
 
 ## Open items
 
+- A translation that came back wrong but non-empty is stored and reused, with no way to re-ask for one block. Bumping `CACHE_TAG` clears every stored translation at once; that is the only lever and it is deliberate.
 - French is disabled in the UI. It has not been re-enabled, and should not be until a page where French actually draws is clean. Page 5 of Tower of God ep1 is that test.
 - The remaining Solo Leveling leaks (erase coverage) are unfixed and counted by the audit.
 - The audit is not language-aware: French ink is lettering-shaped, so a French run inflates the leak count. Make it language-aware, or suppress the leak count for non-Arabic runs and say so. Do not report a number that is known to be wrong.
