@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v58.20261217.1305';
+    var BUILD = 'v58.20261217.1310';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4817,8 +4817,13 @@ function paintOverlay(page, canvas, bitmap) {
       continue;
     }
     st.total += 1;
+    // a block with no balloon box is lettering on its own: the mask needs a little
+    // paper around the letters or the flood starts inside a stroke and covers
+    // nothing. Six pixels is the smallest pad that covered page 52 (cover 0.05 ->
+    // 1.00); the paper test and the leftover rule still decide what may be painted.
     const box = b.clip || {
-      x: b.bbox.x0, y: b.bbox.y0, w: b.bbox.x1 - b.bbox.x0, h: b.bbox.y1 - b.bbox.y0,
+      x: Math.max(0, b.bbox.x0 - 6), y: Math.max(0, b.bbox.y0 - 6),
+      w: (b.bbox.x1 - b.bbox.x0) + 12, h: (b.bbox.y1 - b.bbox.y0) + 12,
     };
     if (box.w < 4 || box.h < 4) continue;
     const area = box.w * box.h;
