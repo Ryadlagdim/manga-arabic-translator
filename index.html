@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v58.20261217.1210';
+    var BUILD = 'v58.20261217.1220';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4472,6 +4472,12 @@ const balloonMaskBase = balloonMask;
 balloonMask = function balloonMaskEnclosed(bitmap, box, opts) {
   const first = balloonMaskBase(bitmap, box, opts);
   if (!first || !first.box) return first;
+  // retry only when the first mask does not cover the box's own ink: a mask that
+  // already covers the lettering is the balloon, whatever shape it has, and
+  // replacing it changed the leftover measurement on pages that were working
+  let firstCover = null;
+  try { firstCover = maskCoversInk(bitmap, first, { x0: box.x, y0: box.y, x1: box.x + box.w, y1: box.y + box.h }); } catch (e) { firstCover = null; }
+  if (firstCover !== null && firstCover >= 0.3) return first;
   const pb = first.box;
   let touches = 0;
   if (pb.x0 <= box.x + 1) touches += 1;
