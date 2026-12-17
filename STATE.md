@@ -2,6 +2,12 @@
 
 Handoff note for the next agent. Facts only.
 
+## Rule, and it outranks everything else in this file: the erase may never cover more than the translation replaces (17/12)
+
+If the read covered four lines and the balloon has five, the fill must stop at the fourth. Whatever is left below stays on the page in English, which is honest, and the leftover-ink rule then refuses the block, which is correct. A build that deletes a line of a page is worse than every defect fixed so far put together, and it is worse than a block left in English and worse than a block that repeats itself.
+
+This is why the erase is not grown to the balloon's whole paper: doing that on Solo Leveling page 27 deleted the balloon's fifth line, "THE BACON.", which the read never had. The fix is to grow the read - the box the reader is asked to read - and let the erase follow the read. Same footprint, better coverage.
+
 ## Current build
 
 - Live: https://ryadlagdim.github.io/manga-arabic-translator/ - `index.html` in this repo, single file, no build step.
