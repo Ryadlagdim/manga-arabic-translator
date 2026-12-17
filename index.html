@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v58.20261217.1300';
+    var BUILD = 'v58.20261217.1305';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4785,6 +4785,10 @@ function balloonLeftoverInk(bitmap, mask, bb, box) {
   return outside / ink;
 }
 
+// sound-effect words: a block whose whole text is one of these is lettering drawn
+// into the art, not dialogue
+const SFX_WORDS = new Set(["HUFF", "SIGH", "GASP", "PANT", "PHEW", "HMPH", "THUD", "BANG", "BOOM", "WHOOSH", "CRASH", "CLANG", "STOMP", "SNIFF", "COUGH", "GULP", "SHH", "TSK", "GRR", "THUMP", "SLAM", "CREAK"]);
+
 function paintOverlay(page, canvas, bitmap) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -4803,7 +4807,15 @@ function paintOverlay(page, canvas, bitmap) {
     // a read block with no balloon box still gets painted, on the union of its
     // own lines: the mask below decides whether there is paper to paint on, so a
     // block that is not on a balloon simply stays in English
-    if (b.latin) { st.latin += 1; pg.english.push({ why: b.why || 'not translated', text: String(b.srcText || '').slice(0, 60) }); continue; }
+    // a sound effect is not dialogue: lettering drawn into the art stays English by
+    // his rule, and the paint path is where that decision has to be made, because a
+    // later stage clears b.latin when it has a translation for the block
+    const sfxKey = String(b.srcText || "").replace(/[^A-Za-z]/g, "").toUpperCase();
+    if (b.latin || (sfxKey && SFX_WORDS.has(sfxKey))) {
+      st.latin += 1;
+      pg.english.push({ why: b.why || (sfxKey && SFX_WORDS.has(sfxKey) ? "sound effect" : "not translated"), text: String(b.srcText || "").slice(0, 60) });
+      continue;
+    }
     st.total += 1;
     const box = b.clip || {
       x: b.bbox.x0, y: b.bbox.y0, w: b.bbox.x1 - b.bbox.x0, h: b.bbox.y1 - b.bbox.y0,
@@ -5367,13 +5379,7 @@ async function processPage(page, { useModel = true } = {}) {
       b.why = "the reading looks wrong";
     }
   }
-  // a sound effect is not dialogue: a block whose whole text is one of these words
-  // is lettering drawn into the art, and it stays English by his rule
-  const SFX_WORDS = new Set(["HUFF", "SIGH", "GASP", "PANT", "PHEW", "HMPH", "THUD", "BANG", "BOOM", "WHOOSH", "CRASH", "CLANG", "STOMP", "SNIFF", "COUGH", "GULP", "SHH", "TSK", "GRR", "THUMP", "SLAM", "CREAK"]);
-  for (const b of blocks) {
-    const letters = String(b.srcText || "").replace(/[^A-Za-z]/g, "").toUpperCase();
-    if (letters && SFX_WORDS.has(letters)) { b.latin = true; b.why = "sound effect"; }
-  }
+
   // Only a box that sits inside a confirmed white balloon may ever be painted
   // over. Text drawn straight onto the artwork is left exactly as it is: losing
   // a translation is acceptable, destroying the drawing is not.
