@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v58.20261217.1225';
+    var BUILD = 'v58.20261217.1300';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -5366,6 +5366,13 @@ async function processPage(page, { useModel = true } = {}) {
       b.latin = true;
       b.why = "the reading looks wrong";
     }
+  }
+  // a sound effect is not dialogue: a block whose whole text is one of these words
+  // is lettering drawn into the art, and it stays English by his rule
+  const SFX_WORDS = new Set(["HUFF", "SIGH", "GASP", "PANT", "PHEW", "HMPH", "THUD", "BANG", "BOOM", "WHOOSH", "CRASH", "CLANG", "STOMP", "SNIFF", "COUGH", "GULP", "SHH", "TSK", "GRR", "THUMP", "SLAM", "CREAK"]);
+  for (const b of blocks) {
+    const letters = String(b.srcText || "").replace(/[^A-Za-z]/g, "").toUpperCase();
+    if (letters && SFX_WORDS.has(letters)) { b.latin = true; b.why = "sound effect"; }
   }
   // Only a box that sits inside a confirmed white balloon may ever be painted
   // over. Text drawn straight onto the artwork is left exactly as it is: losing
