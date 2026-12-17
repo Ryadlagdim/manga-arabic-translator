@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v59.20261217.1610';
+    var BUILD = 'v61.20261217.1745';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -6869,19 +6869,23 @@ async function runPage(page) {
   } catch (e) {
     const msg = String((e && e.message) || e);
     if (useModel) {
-      // one page failing on the model path is not proof the finder is broken;
-      // two in a row is. Until then the next page tries it again instead of
-      // silently downgrading the whole session.
-      ML.modelFails = (ML.modelFails || 0) + 1;
-      if (ML.modelFails >= 2) ML.modelDown = true;
-      console.warn(`[page] ${page.id} model path failed (${msg}); heuristic only for the rest of this session`);
-      // the abandoned attempt still holds the worker, so a retry would wait on a
-      // pool that never frees: drop the pool and boot a clean one
-      try { await withTimeout(resetOCR(), 6000, 'restarting the text reader'); } catch { /* ignore */ }
-      await withTimeout(processPage(page, { useModel: false }), PAGE_BUDGET_MS, 'translating this page without the model');
-      page.path = 'heuristic-after-model-fail';
+      // A page that ran out of its budget is SLOW, not broken: it is refused
+      // honestly and the next page still gets the model. Measured 17/12: the old
+      // path re-ran the page through the heuristic reader, which is where phantom
+      // blocks and wrong reads came from, and two slow pages dropped the model for
+      // the whole session, so a contended machine read the rest of the chapter
+      // with the weak reader. A slow machine may show fewer balloons; it may never
+      // show a different sentence.
+      const timedOut = /timed out/i.test(msg);
+      if (!timedOut) {
+        ML.modelFails = (ML.modelFails || 0) + 1;
+        if (ML.modelFails >= 2) ML.modelDown = true;
+        console.warn(`[page] ${page.id} model path failed (${msg})`);
+        try { await withTimeout(resetOCR(), 6000, 'restarting the text reader'); } catch { /* ignore */ }
+      }
+      refusePageForTime(page, timedOut ? 'this page ran out of time' : 'the text reader failed on this page');
+      page.path = timedOut ? 'refused-timeout' : 'refused-model-error';
       ML.hardFails = 0;
-      noteWeakReader();
     } else {
       ML.hardFails += 1;
       throw e;
@@ -6890,6 +6894,22 @@ async function runPage(page) {
   try { page.el?.setAttribute('data-path', page.path); } catch { /* ignore */ }
   console.log(`[page] ${page.id} path=${page.path} ${Math.round(page.ms || 0)}ms`);
   return page;
+}
+
+// A page that could not be read is left in English, with a reason per block.
+// Nothing is drawn from a read we do not have: fewer balloons is acceptable,
+// a different sentence is not.
+function refusePageForTime(page, why) {
+  try {
+    page.eraseLog = page.eraseLog || [];
+    for (const b of page.blocks || []) {
+      b.latin = true;
+      b.why = 'the read is not reliable';
+      page.eraseLog.push({ outcome: 'kept-english', reason: 'the read is not reliable', text: String(b.srcText || '').slice(0, 60) });
+    }
+    page.stage = why + ', so this page is left in English';
+    if (typeof updateCard === 'function') updateCard(page);
+  } catch { /* a refusal must never throw */ }
 }
 
 function withTimeout(promise, ms, label) {
