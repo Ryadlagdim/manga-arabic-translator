@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v58.20261217.1220';
+    var BUILD = 'v58.20261217.1225';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -4476,7 +4476,8 @@ balloonMask = function balloonMaskEnclosed(bitmap, box, opts) {
   // already covers the lettering is the balloon, whatever shape it has, and
   // replacing it changed the leftover measurement on pages that were working
   let firstCover = null;
-  try { firstCover = maskCoversInk(bitmap, first, { x0: box.x, y0: box.y, x1: box.x + box.w, y1: box.y + box.h }); } catch (e) { firstCover = null; }
+  const coverBox = (opts && opts.tb) ? opts.tb : { x0: box.x, y0: box.y, x1: box.x + box.w, y1: box.y + box.h };
+  try { firstCover = maskCoversInk(bitmap, first, coverBox); } catch (e) { firstCover = null; }
   if (firstCover !== null && firstCover >= 0.3) return first;
   const pb = first.box;
   let touches = 0;
@@ -4818,7 +4819,7 @@ function paintOverlay(page, canvas, bitmap) {
     });
     if (clash) { st.overlap += 1; pg.english.push({ why: 'inside a balloon already painted', text: String(b.srcText || '').slice(0, 60) }); continue; }
     // the fill is the balloon's own paper, pixel for pixel: no shape is drawn
-    const mask = balloonMask(bitmap, box, { allowFull: !b.balloon });
+    const mask = balloonMask(bitmap, box, { allowFull: !b.balloon, tb: b.bbox });
     if (!mask) { st.noMask += 1; pg.english.push({ why: 'no paper under the text', text: String(b.srcText || '').slice(0, 60) }); continue; }
     // Before anything is erased: would the Arabic really replace this box? A
     // layout that fills only a corner of it is a fragment on top of the English,
