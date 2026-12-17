@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v55.20261217.0214';
+    var BUILD = 'v57.20261217.0330';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -2289,6 +2289,30 @@ function cleanReaderDigits(text) {
   return cleaned;
 }
 
+/**
+ * Two reads of the same line of lettering never produce the same string, so no
+ * text rule can find them, but they do land on the same row of the page. The
+ * lines of one balloon sit one above the other and never share a row, so two
+ * line boxes that share a row are one line: the read with the higher confidence
+ * wins and the other is dropped. Without this a balloon reads "MY NAME IS MY
+ * NAME S SUNG JINWOO." and the Arabic repeats itself inside the bubble.
+ */
+function sharesRow(a, b) {
+  const oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+  const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+  if (oy <= 0 || ox <= 0) return false;
+  const hmin = Math.max(1, Math.min(a.y1 - a.y0, b.y1 - b.y0));
+  const wmin = Math.max(1, Math.min(a.x1 - a.x0, b.x1 - b.x0));
+  return oy / hmin > 0.5 && ox / wmin > 0.5;
+}
+
+function sameRowDeduped(lines) {
+  const sorted = lines.slice().sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
+  const kept = [];
+  for (const l of sorted) if (!kept.some((k) => sharesRow(k.bbox, l.bbox))) kept.push(l);
+  return kept.sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
+}
+
 function groupLines(lines) {
   const byPara = new Map();
   for (const ln of lines) {
@@ -2336,13 +2360,16 @@ function groupLines(lines) {
     });
     if (!covered) dedup.push(g);
   }
-  const blocks = dedup.map((g, i) => ({
-    id: `b${i}`,
-    bbox: g.bbox,
-    lines: g.lines,
-    srcText: g.lines.map((l) => l.text).join(' ').replace(/\s+/g, ' ').trim(),
-    confidence: g.lines.reduce((n, l) => n + l.confidence, 0) / g.lines.length,
-  }));
+  const blocks = dedup.map((g, i) => {
+    const lines = sameRowDeduped(g.lines);
+    return {
+      id: `b${i}`,
+      bbox: union(lines.map((l) => l.bbox)),
+      lines,
+      srcText: lines.map((l) => l.text).join(' ').replace(/\s+/g, ' ').trim(),
+      confidence: lines.reduce((n, l) => n + l.confidence, 0) / Math.max(1, lines.length),
+    };
+  });
 
   // manga reads right to left
   blocks.sort((a, b) => (a.bbox.y0 - b.bbox.y0) || (b.bbox.x0 - a.bbox.x0));
@@ -2851,10 +2878,13 @@ function cropBand(image, band, { targetWidth = 1500, maxScale = 1.9 } = {}) {
 const CACHE_KEY = 'manga-ar:cache:v1';
 const MAX_CACHE = 4000;
 
+// bump CACHE_TAG to drop every stored translation at once
+const CACHE_TAG = 'v2';
+
 let cache = new Map();
 try {
   const raw = localStorage.getItem(CACHE_KEY);
-  if (raw) cache = new Map(Object.entries(JSON.parse(raw)));
+  if (raw) cache = new Map(Object.entries(JSON.parse(raw)).filter(([k]) => k.startsWith(CACHE_TAG + '|')));
 } catch { /* private mode, no cache */ }
 
 let saveTimer = 0;
@@ -2868,7 +2898,10 @@ function persist() {
   }, 800);
 }
 
-const cacheKey = (provider, text) => `${provider}|${text}`;
+// the key names the engine that produced the translation, so a stored sentence
+// can be traced back to what said it; the tag clears a whole class at once
+const cacheKey = (engine, text) => `${CACHE_TAG}|${engine}|${text}`;
+const engineFor = (provider) => (provider === 'auto' ? 'google' : provider);
 
 // ---- local fallback for short interjections --------------------------------
 // The free engines refuse a balloon that is only one or two words ("YES, OKAY...",
@@ -3014,7 +3047,7 @@ async function translateAll(texts, opts = {}) {
     return out;
   }
 
-  const keyOf = (t) => cacheKey(provider, t);
+  const keyOf = (t) => cacheKey(engineFor(provider), t);
   const pending = [];
   for (const t of unique) {
     if (cache.has(keyOf(t))) out.set(t, cache.get(keyOf(t)));
@@ -3087,7 +3120,7 @@ async function translateAll(texts, opts = {}) {
         const tr = await fn(text, opts);
         if (!tr) throw new Error('empty');
         out.set(text, tr);
-        cache.set(keyOf(text), tr);
+        cache.set(cacheKey(p, text), tr);
         return;
       } catch (e) {
         lastErr = e;
@@ -3122,7 +3155,7 @@ async function translateAll(texts, opts = {}) {
         const tr = await (attempt === 0 ? google : mymemory)(text, opts);
         if (tr) {
           out.set(text, tr);
-          cache.set(keyOf(text), tr);
+          cache.set(cacheKey(attempt === 0 ? 'google' : 'mymemory', text), tr);
         } else {
           failed.push(text);
         }
@@ -3151,7 +3184,7 @@ const STORE = 'pages';
 // stored pages wrong. A stored page from an older pipeline is not a cache hit,
 // it is a stale answer that makes every fix look broken on his phone, so the
 // version is part of the key and a mismatch wipes the store.
-const CACHE_VERSION = 26;
+const CACHE_VERSION = 27;
 const VERSION_KEY = '__v';
 
 let dbPromise = null;
