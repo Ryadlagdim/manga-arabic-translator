@@ -4039,10 +4039,16 @@ function updateCard(page) {
 
 function removePage(page) {
   page.card?.remove();
+  page.removed = true;
   S.pages = S.pages.filter((p) => p !== page);
   if (page.resultURL) URL.revokeObjectURL(page.resultURL);
   if (page.url && page.url.startsWith('blob:')) URL.revokeObjectURL(page.url);
-  page.bitmap?.close?.();
+  // A page that is still being read keeps its pixels. Closing the bitmap under a
+  // running drawImage threw "the image source is detached", and that error was
+  // counted as the text reader failing: two of them dropped the model for the
+  // whole session, so switching chapter mid-read silently downgraded the new
+  // chapter to the weak reader. The pixels are released when the read settles.
+  if (!page.busy) page.bitmap?.close?.();
   updateToolbar();
 }
 
@@ -6309,6 +6315,12 @@ async function importFromUrl(url) {
     for (const p of [...S.pages]) removePage(p);
     dom.pages.innerHTML = '';
     const first = panels.slice(0, MAX_CHAPTER_PAGES);
+    const omitted = panels.length - first.length;
+    if (omitted > 0) {
+      // a chapter longer than this build opens used to end early with no word
+      // about it: the reader said "N pages" and the rest of the chapter was gone
+      noteImport(`${panels.length} pages in this chapter; this build opens the first ${first.length}.`);
+    }
     first.forEach((src, i) => {
       const page = makeRemotePage(src, `page-${String(i + 1).padStart(2, '0')}.jpg`);
       S.pages.push(page);
@@ -6318,7 +6330,9 @@ async function importFromUrl(url) {
     R.chapterScroll = 'start';
     openReader();
     updateChapterNav();
-    toast(`${S.pages.length} pages, reading now.`);
+    toast(omitted > 0
+      ? `${first.length} of ${panels.length} pages, reading now.`
+      : `${S.pages.length} pages, reading now.`);
   } catch (e) {
     console.error(e);
     noteImport(/proxy|fetch|network|Failed/i.test(e.message || '')
@@ -7057,14 +7071,19 @@ async function runPage(page) {
       // with the weak reader. A slow machine may show fewer balloons; it may never
       // show a different sentence.
       const timedOut = /timed out/i.test(msg);
-      if (!timedOut) {
+      // A page whose chapter was replaced under it is cancelled, not broken: the
+      // pixels it was reading belong to a page that no longer exists. Counting
+      // that as a model failure is how switching chapter mid-read downgraded the
+      // new chapter to the weak reader, silently and for the rest of the session.
+      const cancelled = page.removed === true || /detached|closed|invalid state/i.test(msg);
+      if (!timedOut && !cancelled) {
         ML.modelFails = (ML.modelFails || 0) + 1;
         if (ML.modelFails >= 2) ML.modelDown = true;
         console.warn(`[page] ${page.id} model path failed (${msg})`);
         try { await withTimeout(resetOCR(), 6000, 'restarting the text reader'); } catch { /* ignore */ }
       }
-      refusePageForTime(page, timedOut ? 'this page ran out of time' : 'the text reader failed on this page');
-      page.path = timedOut ? 'refused-timeout' : 'refused-model-error';
+      if (!cancelled) refusePageForTime(page, timedOut ? 'this page ran out of time' : 'the text reader failed on this page');
+      page.path = cancelled ? 'cancelled' : (timedOut ? 'refused-timeout' : 'refused-model-error');
       ML.hardFails = 0;
     } else {
       ML.hardFails += 1;
@@ -7229,6 +7248,13 @@ function pumpReader() {
       .finally(async () => {
         clearTimeout(page.watchdog);
         page.busy = false;
+        if (page.removed) {
+          // the chapter was replaced while this page was being read: free what
+          // removePage left alone so the abandoned read cannot hold memory
+          try { page.bitmap?.close?.(); } catch { /* ignore */ }
+          page.bitmap = null;
+          page.overlayCanvas = null;
+        }
         R.active = Math.max(0, R.active - 1);
         try { syncReaderPage(page); } catch (e) { console.warn('[page] sync failed', e.message); }
         // nothing in here may throw: a rejected finally would stop the queue for
