@@ -627,7 +627,7 @@ button.secondary.wide{width:100%; margin-top:8px}
   // An old tab is the one thing that makes a fixed site look broken, so the page
   // checks itself on every load and moves to the new build by itself.
   (function () {
-    var BUILD = 'v65.20261230.1920';
+    var BUILD = 'v66.20261230.1930';
     window.__BUILD = BUILD;
     function paintTags() {
       var tags = document.querySelectorAll('[data-build]');
@@ -6722,7 +6722,7 @@ const PAGE_TIMEOUT_MS = 180000;
 const PAGE_BUDGET_MS = 45000;
 const LOCAL_BASE = 'https://huggingface.co/nathanfhh/PaddleOCR-ONNX/resolve/main/';
 const LOCAL_CACHE = 'local-reader-v1';
-const LOCAL = { det: null, rec: null, dict: null, loading: null, ready: false, failed: false, status: 'not started', bytes: 0, ms: {} };
+const LOCAL = { det: null, rec: null, dict: null, loading: null, ready: false, failed: false, attempts: 0, status: 'not started', bytes: 0, ms: {} };
 async function localFetchBuffer(url) {
   try {
     if ('caches' in window) {
@@ -6744,8 +6744,17 @@ async function localFetchBuffer(url) {
 async function localReaderLoad(onStatus) {
   const say = typeof onStatus === 'function' ? onStatus : function () {};
   if (LOCAL.ready) return LOCAL;
-  if (LOCAL.failed) throw new Error('the reading model is unavailable on this device');
+  if (LOCAL.failed) {
+    // One download that failed is not a verdict on the device: the 21 MB comes
+    // over the network, and a connection that drops once used to cost the whole
+    // session its reader, so every page after it was read by the weaker engine.
+    // Two attempts, then saying it is unavailable is the honest answer.
+    if ((LOCAL.attempts || 0) >= 2) throw new Error('the reading model is unavailable on this device');
+    LOCAL.failed = false;
+    LOCAL.status = 'Retrying the reading model';
+  }
   if (LOCAL.loading) return LOCAL.loading;
+  LOCAL.attempts = (LOCAL.attempts || 0) + 1;
   LOCAL.loading = (async function () {
     const set = function (msg) { LOCAL.status = msg; try { say(msg); } catch (e) {} };
     if (typeof ort === 'undefined') throw new Error('the reading runtime did not load');
